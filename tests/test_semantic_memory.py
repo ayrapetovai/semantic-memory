@@ -222,7 +222,10 @@ class SemanticMemoryTest(unittest.TestCase):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
                 f.write("def f():\n    return 1\n")
-        names = {os.path.relpath(p, root) for p in codeindex.iter_code(root)}
+        # Paths are compared with "/" because that is how the index stores them
+        # (codeindex.rel normalizes separators); on Windows relpath gives "\\".
+        names = {os.path.relpath(p, root).replace("\\", "/")
+                 for p in codeindex.iter_code(root)}
         self.assertIn(".opencode/plugins/p/index.ts", names)
         self.assertIn("src/main.py", names)
         self.assertNotIn(".hidden/secret.py", names)
