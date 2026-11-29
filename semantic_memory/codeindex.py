@@ -131,8 +131,13 @@ def index_paths(con, root, paths, force=False):
     if not parsed:
         return 0, 0, []
 
-    vectors = embed.embed([embed_text(s) for _, fp, _, _ in parsed
-                           for s in fp.symbols[:MAX_SYMBOLS_PER_FILE]])
+    texts = [embed_text(s) for _, fp, _, _ in parsed
+             for s in fp.symbols[:MAX_SYMBOLS_PER_FILE]]
+    vectors = embed.embed(texts)
+    if vectors is not None and len(vectors) != len(texts):
+        # vectors are attached by position, so a short batch would give later symbols
+        # the wrong vector: drop the whole batch and let index_root re-embed later
+        vectors = None
     files = 0
     symbols = 0
     for rp, fp, digest, size in parsed:
@@ -151,11 +156,9 @@ def index_paths(con, root, paths, force=False):
             )
             con.execute("INSERT INTO sym_fts (rowid, text, file, lang) VALUES (?, ?, ?, ?)",
                         (rid, fts_text(sym), rp, fp.lang))
-            if vectors is not None and vectors:
-                idx = start + i
-                if idx < len(vectors):
-                    con.execute("INSERT INTO sym_vec (id, emb) VALUES (?, ?)",
-                                (rid, embed.pack(vectors[idx])))
+            if vectors is not None:
+                con.execute("INSERT INTO sym_vec (id, emb) VALUES (?, ?)",
+                            (rid, embed.pack(vectors[start + i])))
             symbols += 1
             for qual, callee, line in fp.calls:
                 if qual == sym.qual:
@@ -202,12 +205,14 @@ def index_root(con, root, force=False):
     for rp in removed:
         purge_file(con, rp)
         db.meta_set(con, "hash:" + rp, "")
-    # files indexed before the offset fix have symbols without vectors: rebuild them
-    if embed.available() and db.meta_get(con, "vecfix") != "1":
+    # symbols without a vector stay missing until embeddings run: a file indexed
+    # while embed.embed returned None (model download failed, first run without
+    # fastembed) is invisible to vector search, so this rebuild runs every time
+    if embed.available():
         stale = symbols_without_vectors(con)
         if stale:
             index_paths(con, root, [os.path.join(root, rp) for rp in stale], force=True)
-            db.meta_set(con, "vecfix", "1" if not symbols_without_vectors(con) else "0")
+        db.meta_set(con, "vecfix", "1" if not symbols_without_vectors(con) else "0")
     db.meta_set(con, "root", os.path.abspath(root))
     db.meta_set(con, "embedded", "1" if embed.available() else "0")
     con.commit()

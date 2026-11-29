@@ -119,6 +119,19 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertEqual([], codeindex.symbols_without_vectors(self.con))
         self.assertEqual("1", db.meta_get(self.con, "vecfix"))
 
+    def test_missing_vectors_heal_again(self):
+        """The rebuild is not one-shot: a file indexed without embeddings heals on
+        the next index_root even when vecfix already says done."""
+        if not embed.available():
+            self.skipTest("embeddings unavailable")
+        db.meta_set(self.con, "vecfix", "1")
+        self.con.execute(
+            "DELETE FROM sym_vec WHERE id IN (SELECT id FROM sym WHERE file = 'src/service.py')")
+        self.con.commit()
+        self.assertEqual(["src/service.py"], codeindex.symbols_without_vectors(self.con))
+        codeindex.index_root(self.con, _TMP)
+        self.assertEqual([], codeindex.symbols_without_vectors(self.con))
+
     def test_callers_and_refs(self):
         callers = search.callers(self.con, "build_index")
         self.assertEqual([c["qual"] for c in callers], ["search"])
@@ -159,6 +172,16 @@ class SemanticMemoryTest(unittest.TestCase):
         stats = mcp_server.call_tool(self.con, "index_stats", {})
         self.assertIn("files", stats)
         self.assertEqual(len(mcp_server.TOOLS), 13)
+
+    def test_mcp_path_filter_stays_inside_root(self):
+        """A path outside the root is rejected, not used as a LIKE pattern."""
+        leak = mcp_server.call_tool(self.con, "code_search",
+                                    {"query": "build_index", "path": "../"})
+        self.assertIn("escapes", leak)
+        self.assertNotIn("src/service.py", leak)
+        ok = mcp_server.call_tool(self.con, "code_search",
+                                  {"query": "build_index", "path": "src/"})
+        self.assertIn("build_index", ok)
 
     def test_db_per_root_files(self):
         """Each root keeps its own index file; other roots stay untouched."""
