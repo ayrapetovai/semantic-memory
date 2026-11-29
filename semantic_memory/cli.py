@@ -114,11 +114,14 @@ def main(argv=None):
         hits = search.search_symbols(con, args.arg, args.k, args.lang, args.path,
                                      use_embed=not args.no_embed)
         if not hits:
-            print("no symbols")
+            print("no symbols above the relevance floor: refine the wording "
+                  "or search an exact name with `symbol`")
             return 0
         for s in hits:
-            print("%s:%d-%d  %s [%s]  %.4f" %
-                  (s["file"], s["start"], s["end"], s["qual"], s["kind"], s["score"]))
+            sim = " sim=%.2f" % s["sim"] if s.get("sim") is not None else ""
+            print("%s:%d-%d  %s [%s]  %.4f via=%s%s" %
+                  (s["file"], s["start"], s["end"], s["qual"], s["kind"],
+                   s["score"], s["via"], sim))
             if s["sig"]:
                 print("    %s" % s["sig"][:120])
         return 0

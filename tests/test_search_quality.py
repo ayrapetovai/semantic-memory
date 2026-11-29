@@ -8,7 +8,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from semantic_memory import config, db, facts, search  # noqa: E402
+from semantic_memory import codeindex, config, db, facts, search  # noqa: E402
 
 
 class SearchQualityTest(unittest.TestCase):
@@ -54,6 +54,45 @@ class SearchQualityTest(unittest.TestCase):
         self.assertIn("via", hits[0])
         self.assertIn(hits[0]["via"], ("fts", "vec", "both"))
         self.assertEqual("2026-01-01", hits[0]["added"])
+
+
+class SymbolFloorTest(unittest.TestCase):
+    r"""Symbol search must not hand the model weak vector hits."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        with open(os.path.join(cls.tmp, "engine.py"), "w", encoding="utf-8") as f:
+            f.write('def merge_ranks(ranks, window=60):\n'
+                    '    """Fuse FTS and vector rankings into one sorted list."""\n'
+                    '    scores = {}\n'
+                    '    for lst in ranks:\n'
+                    '        for rank, rid in enumerate(lst, start=1):\n'
+                    '            scores[rid] = scores.get(rid, 0.0) + 1.0 / (window + rank)\n'
+                    '    return sorted(scores)\n')
+        cls.con = db.connect(os.path.join(cls.tmp, "index.db"))
+        codeindex.index_root(cls.con, cls.tmp)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.con.close()
+
+    def test_nonsense_query_returns_nothing(self):
+        self.assertEqual([], search.search_symbols(
+            self.con, "zzzqqqxxxyyy mxyzptk plugh", k=5))
+
+    def test_meaning_query_reports_provenance(self):
+        hits = search.search_symbols(self.con, "fuse rankings into one sorted list", k=5)
+        self.assertTrue(hits)
+        self.assertEqual("merge_ranks", hits[0]["qual"])
+        self.assertIn(hits[0]["via"], ("fts", "vec", "both"))
+        if hits[0]["via"] != "fts":
+            self.assertGreaterEqual(hits[0]["sim"], config.MIN_VECTOR_SIM)
+
+    def test_strict_floor_keeps_exact_token_hits(self):
+        hits = search.search_symbols(self.con, "merge_ranks", k=5, min_sim=0.99)
+        self.assertTrue(hits)
+        self.assertEqual("merge_ranks", hits[0]["qual"])
 
 
 if __name__ == "__main__":

@@ -134,6 +134,9 @@ def open_db(scan_code=True):
 
 def _fmt_symbol(s):
     head = "%s:%d-%d  %s [%s]" % (s["file"], s["start"], s["end"], s["qual"], s["kind"])
+    if s.get("via"):
+        sim = " sim=%.2f" % s["sim"] if s.get("sim") is not None else ""
+        head += " via=%s%s" % (s["via"], sim)
     doc = (s.get("doc") or "").strip().replace("\n", " ")[:160]
     sig = (s.get("sig") or "").strip()[:200]
     return "%s\n    %s%s" % (head, sig, ("\n    doc: " + doc) if doc else "")
@@ -157,7 +160,8 @@ def call_tool(con, name, args):
                                      int(args.get("k") or 8),
                                      args.get("lang"), args.get("path"))
         if not hits:
-            return "No symbols match the query. Refine the name or call project_map."
+            return ("No symbols match the query above the relevance floor. "
+                    "Rephrase it, or use `symbol` with an exact name.")
         parts = ["Symbols found:"]
         for s in hits:
             parts.append(_fmt_symbol(s))

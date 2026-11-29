@@ -152,8 +152,21 @@ def search_facts(con, query, k=5, topic=None, use_embed=True, exclude_topics=Non
     return out
 
 
-def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True):
+def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
+                   min_sim=None):
+    r"""Hybrid symbol search: exact tokens (FTS) + meaning (vectors).
+
+    A vector hit below `min_sim` (config.MIN_VECTOR_SIM) is dropped, and a hit
+    found by vectors alone — sharing no query token with the symbol's own name,
+    signature or docstring — must be very close (config.MIN_VECTOR_STRONG_SIM),
+    exactly as in search_facts. Without this floor a nonsense query returns the
+    nearest symbols, which an LLM reads as an answer; with it an empty result is
+    a real signal to refine the query or fall back to grep. `via` and `sim` say
+    how each hit was found: the RRF `score` is rank fusion, not confidence.
+    """
     want = max(k * 4, 24)
+    if min_sim is None:
+        min_sim = config.MIN_VECTOR_SIM
     clauses = []
     args = []
     if lang:
@@ -172,19 +185,36 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True)
         vec_clauses.append("id IN (SELECT id FROM sym WHERE file LIKE ?)")
     vec_where = " AND ".join(vec_clauses) if vec_clauses else None
     if use_embed:
-        ranks = [_fts(con, "sym_fts", query, want, where, args),
-                 _vec(con, "sym_vec", query, want, vec_where, args)]
+        fts = _fts(con, "sym_fts", query, want, where, args)
+        vec_scored = _vec(con, "sym_vec", query, want, vec_where, args, min_sim,
+                          return_scores=True)
+        vec = [rid for _, rid in vec_scored]
+        ranks = [fts, vec]
     else:
-        ranks = [_fts_count(con, "sym_fts", query, want, where, args)]
+        fts = _fts_count(con, "sym_fts", query, want, where, args)
+        vec, vec_scored = [], []
+    fts_ids, vec_ids = set(fts), set(vec)
+    sims = {rid: s for s, rid in vec_scored}
+    query_words = set(query_tokens(query))
     out = []
-    for rid, score in merge(ranks)[:k]:
+    for rid, score in merge(ranks):
         row = con.execute(
             "SELECT file, qual, kind, start, end, sig, doc FROM sym WHERE id = ?",
             (rid,)).fetchone()
-        if row:
-            out.append({"id": rid, "score": round(score, 4), "file": row[0],
-                        "qual": row[1], "kind": row[2], "start": row[3],
-                        "end": row[4], "sig": row[5], "doc": row[6]})
+        if not row:
+            continue
+        via = "both" if rid in fts_ids and rid in vec_ids else (
+            "fts" if rid in fts_ids else "vec")
+        if via == "vec":
+            own = set(query_tokens("%s %s %s" % (row[1], row[5] or "", row[6] or "")))
+            if not (query_words & own) and sims.get(rid, 0.0) < config.MIN_VECTOR_STRONG_SIM:
+                continue
+        out.append({"id": rid, "score": round(score, 4), "via": via,
+                    "sim": round(sims[rid], 3) if rid in sims else None,
+                    "file": row[0], "qual": row[1], "kind": row[2], "start": row[3],
+                    "end": row[4], "sig": row[5], "doc": row[6]})
+        if len(out) >= k:
+            break
     return out
 
 
