@@ -114,6 +114,15 @@ Windows has no bash: stop the processes, drop the `mcp.servers` `semantic-memory
 config, delete `.opencode/plugins/semantic-memory`, then
 `.venv\Scripts\python.exe -m pip uninstall semantic-memory`.
 
+To remove only the automatic-memory plugin when it is attached globally, drop the whole `plugins`
+entry from `~/.config/opencode/opencode.jsonc` and delete the entire
+`.opencode/plugins/semantic-memory/` directory. OpenCode also auto-discovers that directory in
+this project, so removing only the config entry leaves the plugin active, and deleting only
+`index.ts` (the entrypoint named by `package.json`) leaves a broken plugin. Restart with
+`opencode service restart`; `opencode plugin list` should no longer show `semantic-memory`.
+The MCP server is configured separately and stays available until its `mcp.servers` entry is
+removed.
+
 ## Running
 
 It builds the same way on Windows and Linux; only the path to python in the venv
@@ -183,11 +192,14 @@ On Windows use `.venv\Scripts\python.exe` instead of `.venv/bin/python`, and
   the file mtime on the next rebuild.
 - Vector-only fact hits below `MIN_VECTOR_SIM` (default 0.45, env
   `SEMANTIC_MEMORY_MIN_SIM`) are dropped before rank fusion. A vector-only hit
-  with no shared query token must reach `MIN_VECTOR_STRONG_SIM` (0.70): nonsense
-  queries must inject nothing.
+  with no shared query token must reach `MIN_VECTOR_STRONG_SIM` (default 0.70,
+  env `SEMANTIC_MEMORY_STRONG_SIM`): nonsense queries must inject nothing.
+- Fact writes deduplicate bullets above `DEDUPE_SIM` cosine (default 0.92, env
+  `SEMANTIC_MEMORY_DEDUPE_SIM`) or with identical normalized text.
 - `memory_lint` / `cli lint` reports duplicates, near-duplicates, undated and
-  stale facts (older than `STALE_DAYS`, default 180). `apply=true` removes only
-  exact duplicates; near-duplicates are left for a human.
+  stale facts (older than `STALE_DAYS`, default 180, env
+  `SEMANTIC_MEMORY_STALE_DAYS`). `apply=true` removes only exact duplicates;
+  near-duplicates are left for a human.
 - Secrets (`api_key=…`, `sk-…`, `ghp_…`, `AKIA…`, `Bearer …`, long hex) are masked
   before a bullet is written to a git-tracked `memory/*.md`.
 
@@ -197,7 +209,10 @@ On Windows use `.venv\Scripts\python.exe` instead of `.venv/bin/python`, and
   `semantic_memory/search.py` work on both systems; `~` is expanded in
   `--root` and `SEMANTIC_MEMORY_ROOT`.
 - SQLite, `ast`, regex parsing and `fastembed` (ONNX) exist on Windows and Linux; the
-  model cache lives in `.models` and is downloaded on the first run if there is no donor.
+  model cache lives in `.models` (env `SEMANTIC_MEMORY_MODEL_CACHE`, default
+  `<repo>/.models`) and is downloaded on the first run if there is no donor. Set
+  `SEMANTIC_MEMORY_MODEL` to use a different embedding model (default
+  `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`).
 - Output is UTF-8: on Windows the CLI reconfigures stdout, on Linux the default encoding.
 - `.gitattributes` pins LF for text files so a checkout on Windows does not rewrite
   line endings.
@@ -286,6 +301,9 @@ to the directory that loaded the plugin. When the server reports no directory, m
 skipped instead of guessed. Requests during a bridge restart are queued (bounded at 64);
 after three failed restarts memory stays disabled and logs once to stderr. Idle bridges
 are stopped after `SEMANTIC_MEMORY_IDLE_MS` (default 10 minutes) and at most 32 are kept.
+These bridge limits are internal `createRegistry` settings (`queueSize` 64, `sweepMs`
+60 s, `maxBridges` 32, `restartDelays` 1/5/15 s); only the timeout and idle age are
+env-overridable, and none are exposed as plugin options.
 Python for the bridge: option
 `python` → `SEMANTIC_MEMORY_PYTHON` → `.venv/bin/python` (`.venv\Scripts\python.exe` on
 Windows) → `python3`.
@@ -328,6 +346,11 @@ A server that already runs keeps the plugin's stderr out of the CLI's output, so
 `logFile` appends the same lines to a file (a debug aid; never required).
 `SEMANTIC_MEMORY_TIMEOUT_MS` (default 10 000; reindex keeps at least 30 000) bounds a
 request so a dead bridge never hangs a hook.
+`recallK` (default 5, clamped to 1–10) caps the facts recalled for one user prompt.
+`chatTopic` (default `chat`) and `stateTopic` (default `state`) name the topics
+written by capture and compaction distillation; names must match the topic regex.
+`reindexTools` (default `edit`, `write`, `apply_patch`) lists the tools whose
+completion triggers a code reindex.
 
 **Privacy:** with the defaults, the plugin writes nothing: recall is read-only and
 `memory/*.md` is git-tracked by design. Enable capture/distill only for decisions you
