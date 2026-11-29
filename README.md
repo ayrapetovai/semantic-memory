@@ -403,10 +403,12 @@ cat tests/mcp_requests.jsonl | .venv/bin/python -m semantic_memory.mcp
 
 Tools (13): `code_search`, `symbol`, `callers`, `callees`, `references`,
 `file_outline`, `file_read`, `project_map`, `facts_search`, `facts_add`,
-`memory_lint`, `index_rebuild`, `index_stats`. `facts_search` accepts
-`excludeTopics` and `minSim` and reports `via` (`fts`, `vec`, `both`) so recall
-quality is debuggable. `file_read` and `index_rebuild` reject paths that escape
-the project root.
+`memory_lint`, `index_rebuild`, `index_stats`. `code_search` accepts `lang`,
+`path`, `minSim` and `useEmbed`; `facts_search` accepts `excludeTopics`,
+`minSim` and `useEmbed`, and both report `via` (`fts`, `vec`, `both`) so recall
+quality is debuggable. `useEmbed: false` drops the vector branch and searches
+exact tokens only, like `--no-embed` in the CLI. `code_search`'s `path`,
+`file_read` and `index_rebuild` reject paths that escape the project root.
 
 ## Measurement and limits
 

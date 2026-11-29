@@ -1,5 +1,9 @@
 r"""Retrieval metrics for the offline quality gates.
 
+This module is a library, not an entry point: `python bench/score.py` prints
+nothing and exits 0. The gate is `python bench/test_quality.py`, which imports
+these functions and asserts the thresholds.
+
 Rows are {"q", "expect": [...], "got": [...]}. For single-label query sets
 (our fixtures) `precision_at_k` is the hit rate: 1.0 when the one expected item
 is in the top k, 0.0 otherwise. Multi-label queries are scored as the fraction
