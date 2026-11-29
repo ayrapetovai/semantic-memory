@@ -212,7 +212,8 @@ def index_root(con, root, force=False):
         stale = symbols_without_vectors(con)
         if stale:
             index_paths(con, root, [os.path.join(root, rp) for rp in stale], force=True)
-        db.meta_set(con, "vecfix", "1" if not symbols_without_vectors(con) else "0")
+    # no `vecfix` flag: the rebuild above is unconditional per run, and the coverage
+    # numbers in stats() report the real state instead of a stale one-shot marker
     db.meta_set(con, "root", os.path.abspath(root))
     db.meta_set(con, "embedded", "1" if embed.available() else "0")
     con.commit()
