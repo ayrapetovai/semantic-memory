@@ -176,11 +176,15 @@ def call_tool(con, name, args):
                                      use_embed=use_embed, min_sim=min_sim)
         if not hits:
             # without vectors nothing was filtered, so the floor is not the reason
+            hint = (" Among dot-directories only .opencode and .github are indexed: "
+                    "use grep --hidden for the rest.")
             if not embed.available() or not use_embed:
                 return ("No symbols match the query on exact tokens. Rephrase it, "
-                        "or use `symbol` with an exact name.")
+                        "narrow with `path`, or use `symbol` with an exact name."
+                        + hint)
             return ("No symbols match the query above the relevance floor. "
-                    "Rephrase it, or use `symbol` with an exact name.")
+                    "Rephrase it, narrow with `path`, or use `symbol` with an exact "
+                    "name." + hint)
         parts = ["Symbols found:"]
         for s in hits:
             parts.append(_fmt_symbol(s))

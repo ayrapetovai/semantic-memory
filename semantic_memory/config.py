@@ -60,6 +60,10 @@ SKIP_DIRS = {
     "__pycache__", ".models", ".next", ".cache", ".tox", "vendor", ".idea",
     ".vscode", "coverage", ".pytest_cache", "memory",
 }
+# Hidden directories worth indexing anyway: project code kept under a dot-directory
+# (the OpenCode plugin, CI helpers) is otherwise invisible to code search. Every
+# other dot-directory is still skipped, plus everything in SKIP_DIRS.
+ALLOW_DOT_DIRS = {".opencode", ".github"}
 SKIP_SUFFIXES = {".min.js", ".min.css", ".map", ".bundle.js", ".lock", ".svg",
                  ".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2",
                  ".pdf", ".zip", ".log"}

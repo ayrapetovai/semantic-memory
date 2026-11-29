@@ -39,9 +39,28 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
 
 The LLM reads code in fragments and loses the links: who calls a function, where its
 definitions are, what a file does. Here, instead of fragments — the symbol in full
-(`file:lines` + body), a call directory and a file map. Exact search over identifiers
-and semantic search over descriptions work together: `code_search "hybrid ranking"`
-finds `search_symbols` even if the word "ranking" never appears in the code.
+(`file:lines` + body), a call directory and a file map.
+
+What the search actually is: tokenized full-text ranking over symbol names,
+signatures, bodies and docstrings, with a vector re-rank on top. The vectors help —
+on this repository, switching them off drops found@5 from 10/12 to 7/12 on literal
+questions and from 4/5 to 2/5 on paraphrased ones — but most hits still carry exact
+token support (`via=fts`), so treat it as ranked lexical search over code, not as
+understanding.
+
+Measured head-to-head on this repo (34 files, 244 symbols):
+
+| Question shape | semantic-memory | ripgrep |
+|---|---|---|
+| literal ("relevance floor") | answer in top 5: 10/12, ~0.7 KB per query | answer somewhere: 10/12, ~1.3 KB, at match 2-27 |
+| paraphrased ("stop weak matches") | 4/5 | 0/5, no matches at all |
+| memory ("how do I disable…") | 5/6, natural wording works | 1/6 with the question's words, 6/6 only with the exact term |
+| `refs MIN_VECTOR_SIM` | 121 B | 1.3 KB |
+
+Two limits come out of the same test: test and benchmark symbols crowd out
+implementation files for literal questions (narrow with `--path semantic_memory/`),
+and dot-directories are skipped unless whitelisted (`.opencode`, `.github`), so
+`rg --hidden` is still the way to search the plugin itself.
 
 The honest comparison:
 
@@ -57,8 +76,9 @@ are code recall@5 **1.00**, MRR **0.97**, facts precision@5 **0.94**, nonsense
 queries **0** injected facts and warm recall p95 **~7 ms**. Those numbers describe a
 17-symbol fixture, not a production monorepo: below 50k symbols vector search is a
 brute-force NumPy scan, and non-Python parsing is brace-based and approximate.
-Use grep/LSP for exact large-repo work; this tool is for small-to-medium projects
-where decisions must survive between sessions.
+Use grep for exact identifiers, config strings and dot-directories; use this tool
+for "where/how does X work" when you do not know the vocabulary, for the call graph,
+and for decisions that must survive between sessions. LSP still wins on large repos.
 
 ## Install
 
@@ -407,8 +427,15 @@ Tools (13): `code_search`, `symbol`, `callers`, `callees`, `references`,
 `path`, `minSim` and `useEmbed`; `facts_search` accepts `excludeTopics`,
 `minSim` and `useEmbed`, and both report `via` (`fts`, `vec`, `both`) so recall
 quality is debuggable. `useEmbed: false` drops the vector branch and searches
-exact tokens only, like `--no-embed` in the CLI. `code_search`'s `path`,
+exact tokens only, like `--no-embed` in the CLI. `minSim` is the vector-only
+floor (default `0.45`, env `SEMANTIC_MEMORY_MIN_SIM`): hits below it are dropped
+before fusion, while exact-token hits always survive, so raising it filters the
+vector branch only. `index_stats` reports embedding coverage as integers
+(`N/N symbols with a vector`). `code_search`'s `path`,
 `file_read` and `index_rebuild` reject paths that escape the project root.
+Practical split: grep for exact identifiers, config strings and dot-directories;
+`code_search` for "where/how does X work" without the code's vocabulary;
+`callers`/`callees`/`refs` for the graph; `facts_search` for memory.
 
 ## Measurement and limits
 

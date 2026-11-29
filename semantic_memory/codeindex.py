@@ -24,7 +24,8 @@ def iter_code(root):
     out = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames
-                       if d not in config.SKIP_DIRS and not d.startswith(".")]
+                       if d not in config.SKIP_DIRS
+                       and (not d.startswith(".") or d in config.ALLOW_DOT_DIRS)]
         for name in filenames:
             ext = os.path.splitext(name)[1].lower()
             if ext in config.SKIP_SUFFIXES or ext not in config.CODE_EXT:

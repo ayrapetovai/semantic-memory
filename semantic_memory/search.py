@@ -228,8 +228,11 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
     signature or docstring — must be very close (config.MIN_VECTOR_STRONG_SIM),
     exactly as in search_facts. Without this floor a nonsense query returns the
     nearest symbols, which an LLM reads as an answer; with it an empty result is
-    a real signal to refine the query or fall back to grep. `via` and `sim` say
-    how each hit was found: the RRF `score` is rank fusion, not confidence.
+    a real signal to refine the query or fall back to grep. The exception is thin
+    lexical evidence: when exact tokens find fewer than `k` symbols, vector-only
+    hits that already cleared `min_sim` are kept, so a reworded question does not
+    come back empty when meaning did match. `via` and `sim` say how each hit was
+    found: the RRF `score` is rank fusion, not confidence.
     """
     want = max(k * 4, 24)
     if min_sim is None:
@@ -264,6 +267,10 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
     fts_ids, vec_ids = set(fts), set(vec)
     sims = {rid: s for s, rid in vec_scored}
     query_words = set(query_tokens(query))
+    # Fewer exact-token hits than the caller asked for: the vector branch is the
+    # only thing that can fill the answer, so min_sim is the bar instead of the
+    # stricter MIN_VECTOR_STRONG_SIM.
+    thin = use_embed and len(fts) < k
     out = []
     for rid, score in merge(ranks):
         row = con.execute(
@@ -276,7 +283,8 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
         if via == "vec":
             own = set(query_tokens("%s %s %s" % (row[1], row[5] or "", row[6] or "")))
             if not (query_words & own) and sims.get(rid, 0.0) < config.MIN_VECTOR_STRONG_SIM:
-                continue
+                if not thin:
+                    continue
         out.append({"id": rid, "score": round(score, 4), "via": via,
                     "sim": round(sims[rid], 3) if rid in sims else None,
                     "file": row[0], "qual": row[1], "kind": row[2], "start": row[3],
@@ -314,13 +322,16 @@ def symbol_body(con, rid):
 def callers(con, name, k=20):
     """Call sites of a symbol, including module-level calls (owner is None).
 
-    `line` is the call site, not the owner's start line.
+    `line` is the call site, not the owner's start line. One row per call site:
+    the parser records a module-level call next to the function that contains it,
+    so grouping by file and line keeps the owned row (MAX ignores the NULL).
     """
     # Module-level calls have sym_id NULL: use the call's own file when there is
     # no owner symbol to join to.
     rows = con.execute(
-        "SELECT DISTINCT COALESCE(s.file, c.file) AS file, s.qual, s.kind, c.line "
+        "SELECT COALESCE(s.file, c.file) AS file, MAX(s.qual), MAX(s.kind), c.line "
         "FROM call c LEFT JOIN sym s ON s.id = c.sym_id WHERE c.callee = ? "
+        "GROUP BY COALESCE(s.file, c.file), c.line "
         "ORDER BY COALESCE(s.file, c.file), c.line LIMIT ?",
         (name, k)).fetchall()
     return [{"file": r[0], "qual": r[1], "kind": r[2], "line": r[3]} for r in rows]

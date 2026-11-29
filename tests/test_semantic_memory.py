@@ -213,6 +213,21 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertEqual(files, 1)
         self.assertIn("extra_helper", search.symbol_by_name(self.con, "extra_helper")[0]["qual"])
 
+    def test_dot_directories_are_indexed_only_from_the_allow_list(self):
+        """Plugin code under .opencode is indexed; other dot-directories stay out."""
+        root = tempfile.mkdtemp()
+        for rel in (".opencode/plugins/p/index.ts", ".hidden/secret.py",
+                    ".git/hook.py", "src/main.py"):
+            path = os.path.join(root, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("def f():\n    return 1\n")
+        names = {os.path.relpath(p, root) for p in codeindex.iter_code(root)}
+        self.assertIn(".opencode/plugins/p/index.ts", names)
+        self.assertIn("src/main.py", names)
+        self.assertNotIn(".hidden/secret.py", names)
+        self.assertNotIn(".git/hook.py", names)
+
     def test_facts(self):
         facts.append_fact(self.con, "Cooling fan: 120 mm, 45 dB, 35 W.", "hardware")
         facts.rebuild_facts(self.con)

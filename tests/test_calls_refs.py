@@ -56,6 +56,16 @@ class CallsRefsTest(unittest.TestCase):
                             for c in mains), mains)
         self.assertTrue(all(c["line"] for c in mains))
 
+    def test_one_row_per_call_site(self):
+        """A call inside a function is not listed twice (owned row + module duplicate)."""
+        self.index("mods.py")
+        helpers = search.callers(self.con, "helper")
+        sites = [(c["file"], c["line"]) for c in helpers]
+        self.assertEqual(len(sites), len(set(sites)), sites)
+        owned = [c for c in helpers if c["qual"] == "main"]
+        self.assertEqual(len(owned), 1, helpers)
+        self.assertEqual(owned[0]["kind"], "function")
+
     def test_ref_to_late_definition_is_found_without_reindexing_the_file(self):
         self.index("ref.py")
         self.index("definition.py")

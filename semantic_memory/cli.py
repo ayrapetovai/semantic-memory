@@ -120,7 +120,10 @@ def main(argv=None):
             why = ("no symbols matched the exact tokens"
                    if args.no_embed or not embed.available()
                    else "no symbols above the relevance floor")
-            print("%s: refine the wording or search an exact name with `symbol`" % why)
+            print("%s: rephrase it, narrow the tree with `--path`, "
+                  "or look the name up with `symbol`" % why)
+            print("hint: among dot-directories only .opencode and .github are indexed; "
+                  "use `rg --hidden` for the rest")
             return 0
         for s in hits:
             sim = " sim=%.2f" % s["sim"] if s.get("sim") is not None else ""
