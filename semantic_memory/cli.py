@@ -40,7 +40,8 @@ def main(argv=None):
     parser.add_argument("--path", default=None, help="filter by path substring")
     parser.add_argument("--no-embed", action="store_true", help="search without vectors")
     parser.add_argument("--min-sim", type=float, default=None,
-                        help="minimum vector similarity for vector-only fact hits")
+                        help="minimum vector similarity for hits found by meaning only "
+                             "(facts and code; exact-token hits are never filtered)")
     parser.add_argument("--exclude-topic", action="append", default=None,
                         help="omit a fact topic (repeatable)")
     parser.add_argument("--force", action="store_true", help="rebuild/index bypassing checks")
@@ -112,7 +113,7 @@ def main(argv=None):
 
     if cmd == "code":
         hits = search.search_symbols(con, args.arg, args.k, args.lang, args.path,
-                                     use_embed=not args.no_embed)
+                                     use_embed=not args.no_embed, min_sim=args.min_sim)
         if not hits:
             print("no symbols above the relevance floor: refine the wording "
                   "or search an exact name with `symbol`")

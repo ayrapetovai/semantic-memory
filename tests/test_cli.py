@@ -8,6 +8,9 @@ import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from semantic_memory import embed  # noqa: E402
 
 
 class CliTest(unittest.TestCase):
@@ -59,6 +62,30 @@ class CliTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("removed 0", result.stdout)
         self.assertNotIn("Traceback", result.stderr)
+
+    def test_code_min_sim_reaches_search(self):
+        """`code` must forward --min-sim; ignoring it left the default floor in force."""
+        if not embed.available():
+            self.skipTest("embeddings unavailable")
+        project = os.path.join(self.tmp, "project")
+        os.makedirs(project)
+        with open(os.path.join(project, "engine.py"), "w", encoding="utf-8") as f:
+            f.write('def merge_ranks(ranks, window=60):\n'
+                    '    """Fuse FTS and vector rankings into one sorted list."""\n'
+                    '    scores = {}\n'
+                    '    for lst in ranks:\n'
+                    '        for rank, rid in enumerate(lst, start=1):\n'
+                    '            scores[rid] = scores.get(rid, 0.0) + 1.0 + rank\n'
+                    '    return scores\n')
+        self.run_cli("index", "--root", project)
+        loose = self.run_cli("code", "merge_ranks", "--root", project)
+        strict = self.run_cli("code", "merge_ranks", "--root", project, "--min-sim", "0.95")
+        self.assertIn("via=both", loose.stdout)
+        self.assertIn("sim=", loose.stdout)
+        # the exact token still survives a strict floor, but the vector branch is gone
+        self.assertIn("merge_ranks", strict.stdout)
+        self.assertIn("via=fts", strict.stdout)
+        self.assertNotIn("sim=", strict.stdout)
 
     def test_lint_and_gc_are_available(self):
         lint = self.run_cli("lint")

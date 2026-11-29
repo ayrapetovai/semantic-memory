@@ -8,7 +8,7 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from semantic_memory import codeindex, config, db, facts, search  # noqa: E402
+from semantic_memory import codeindex, config, db, embed, facts, search  # noqa: E402
 
 
 class SearchQualityTest(unittest.TestCase):
@@ -93,6 +93,17 @@ class SymbolFloorTest(unittest.TestCase):
         hits = search.search_symbols(self.con, "merge_ranks", k=5, min_sim=0.99)
         self.assertTrue(hits)
         self.assertEqual("merge_ranks", hits[0]["qual"])
+
+    def test_min_sim_reaches_symbol_search(self):
+        """A raised floor must filter the vector branch, not be ignored."""
+        if not embed.available():
+            self.skipTest("embeddings unavailable")
+        default = search.search_symbols(self.con, "merge_ranks", k=5)
+        self.assertEqual("both", default[0]["via"])
+        strict = search.search_symbols(self.con, "merge_ranks", k=5, min_sim=0.95)
+        self.assertTrue(strict)
+        self.assertEqual("fts", strict[0]["via"])
+        self.assertIsNone(strict[0]["sim"])
 
 
 if __name__ == "__main__":

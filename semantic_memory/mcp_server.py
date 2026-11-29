@@ -28,7 +28,9 @@ TOOLS = [
          "query": {"type": "string", "description": "Query: a name, part of a name, or a description of the mechanism."},
          "k": {"type": "integer", "description": "Number of results, defaults to 8."},
          "lang": {"type": "string", "description": "Filter by language: python, javascript, go..."},
-         "path": {"type": "string", "description": "Filter by path substring."}},
+         "path": {"type": "string", "description": "Filter by path substring."},
+         "minSim": {"type": "number", "description": "Minimum vector similarity for hits "
+                   "found by meaning only; exact-token hits are never filtered."}},
          "required": ["query"]}},
     {"name": "symbol",
      "description": "Full body of a symbol by name or qual (Class.method). "
@@ -156,9 +158,11 @@ def call_tool(con, name, args):
     if args.get("path"):
         args["path"] = _norm_path(args["path"])
     if name == "code_search":
+        min_sim = args.get("minSim")
         hits = search.search_symbols(con, args.get("query", ""),
                                      int(args.get("k") or 8),
-                                     args.get("lang"), args.get("path"))
+                                     args.get("lang"), args.get("path"),
+                                     min_sim=min_sim)
         if not hits:
             return ("No symbols match the query above the relevance floor. "
                     "Rephrase it, or use `symbol` with an exact name.")
