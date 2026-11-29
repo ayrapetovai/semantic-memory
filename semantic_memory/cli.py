@@ -68,11 +68,11 @@ def main(argv=None):
             return 1
         files, symbols, changed = codeindex.index_paths(
             con, root(args), codeindex.iter_code(base), force=args.force)
-        removed = 0
+        removed = []
         if not args.arg:
             files, symbols, changed, removed = codeindex.index_root(con, root(args), force=args.force)
         print("index: %d files, %d symbols, rebuilt %d, removed %d"
-              % (files, symbols, len(changed), removed))
+              % (files, symbols, len(changed), len(removed)))
         return 0
 
     if cmd == "stats":
