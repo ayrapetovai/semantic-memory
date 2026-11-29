@@ -7,7 +7,7 @@ r"""semantic-memory CLI.
   python -m semantic_memory.cli callers name | callees name | refs name
   python -m semantic_memory.cli outline path               file outline
   python -m semantic_memory.cli map [--path sub]           project files
-  python -m semantic_memory.cli facts "cooling fan" [--topic hardware] [--min-sim 0.35]
+  python -m semantic_memory.cli facts "cooling fan" [--topic node] [--min-sim 0.35]
   python -m semantic_memory.cli add "a fact" [--topic flow] [--force]
   python -m semantic_memory.cli lint [--apply]
   python -m semantic_memory.cli gc [--days 90] [--dry-run]

@@ -104,8 +104,8 @@ root is the cwd, overridden with `--root`):
 .venv/bin/python -m semantic_memory.cli index
 .venv/bin/python -m semantic_memory.cli symbol Store.load
 .venv/bin/python -m semantic_memory.cli callers build_index
-.venv/bin/python -m semantic_memory.cli facts "cooling fan" --topic hardware
-.venv/bin/python -m semantic_memory.cli add "PSU: 550 W, 80+" --topic hardware
+.venv/bin/python -m semantic_memory.cli facts "cooling fan" --topic node
+.venv/bin/python -m semantic_memory.cli add "PSU: 550 W, 80+" --topic node
 .venv/bin/python -m semantic_memory.cli facts "cooling fan" --min-sim 0.5 --exclude-topic chat
 .venv/bin/python -m semantic_memory.cli lint [--apply]
 .venv/bin/python -m semantic_memory.cli gc [--days 90] [--dry-run]
