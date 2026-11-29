@@ -30,7 +30,9 @@ TOOLS = [
          "lang": {"type": "string", "description": "Filter by language: python, javascript, go..."},
          "path": {"type": "string", "description": "Filter by path substring."},
          "minSim": {"type": "number", "description": "Minimum vector similarity for hits "
-                   "found by meaning only; exact-token hits are never filtered."}},
+                   "found by meaning only; exact-token hits are never filtered."},
+         "useEmbed": {"type": "boolean", "description": "Search with vectors (default true); "
+                   "false searches exact tokens only, like --no-embed in the CLI."}},
          "required": ["query"]}},
     {"name": "symbol",
      "description": "Full body of a symbol by name or qual (Class.method). "
@@ -83,7 +85,10 @@ TOOLS = [
          "excludeTopics": {"type": "array", "items": {"type": "string"},
                            "description": "Topics to omit (for example chat, state)."},
          "minSim": {"type": "number",
-                    "description": "Minimum vector similarity for vector-only hits."}},
+                    "description": "Minimum vector similarity for vector-only hits."},
+         "useEmbed": {"type": "boolean",
+                    "description": "Search with vectors (default true); false searches "
+                    "exact tokens only, like --no-embed in the CLI."}},
          "required": ["query"]}},
     {"name": "facts_add",
      "description": "Write a fact into project memory. One bullet = one fact. "
@@ -164,13 +169,14 @@ def call_tool(con, name, args):
         args["path"] = p
     if name == "code_search":
         min_sim = args.get("minSim")
+        use_embed = bool(args.get("useEmbed", True))
         hits = search.search_symbols(con, args.get("query", ""),
                                      int(args.get("k") or 8),
                                      args.get("lang"), args.get("path"),
-                                     min_sim=min_sim)
+                                     use_embed=use_embed, min_sim=min_sim)
         if not hits:
             # without vectors nothing was filtered, so the floor is not the reason
-            if not embed.available():
+            if not embed.available() or not use_embed:
                 return ("No symbols match the query on exact tokens. Rephrase it, "
                         "or use `symbol` with an exact name.")
             return ("No symbols match the query above the relevance floor. "
@@ -252,6 +258,7 @@ def call_tool(con, name, args):
     if name == "facts_search":
         hits = search.search_facts(con, args.get("query", ""),
                                    int(args.get("k") or 5), args.get("topic"),
+                                   use_embed=bool(args.get("useEmbed", True)),
                                    exclude_topics=args.get("excludeTopics"),
                                    min_sim=args.get("minSim"))
         if not hits:
@@ -309,11 +316,10 @@ def call_tool(con, name, args):
         if st["symbols"] > config.ANN_WARN:
             warn = ("\n  warning: %d symbols; vector search is a brute-force scan "
                     "(install sqlite-vec or scope the index)" % st["symbols"])
-        total, with_vec = st["vector_coverage"].split("/")
-        if int(with_vec) != int(total):
-            warn += ("\n  warning: %s symbols have no vector, so they are invisible to "
+        if st["vector_symbols"] != st["vector_total"]:
+            warn += ("\n  warning: %s of %s symbols have no vector, so they are invisible to "
                      "meaning search; run index_rebuild with embeddings available"
-                     % st["vector_coverage"])
+                     % (st["vector_symbols"], st["vector_total"]))
         return "semantic-memory index\n  root: %s\n  files: %d\n  symbols: %d\n" \
                "  calls: %d\n  languages: %s\n  embeddings: %s · %s symbols with a vector%s" % (
             st["root"], st["files"], st["symbols"], st["calls"],

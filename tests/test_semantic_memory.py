@@ -110,27 +110,45 @@ class SemanticMemoryTest(unittest.TestCase):
         whose symbols have no vector are re-embedded, the rest is left alone."""
         if not embed.available():
             self.skipTest("fastembed is not installed")
-        db.meta_set(self.con, "vecfix", "0")  # pretend the index came from the old build
         self.con.execute("DELETE FROM sym_vec WHERE id IN"
                          " (SELECT id FROM sym WHERE file = 'src/panel.js')")
         self.con.commit()
         self.assertEqual(["src/panel.js"], codeindex.symbols_without_vectors(self.con))
         codeindex.index_root(self.con, _TMP)
         self.assertEqual([], codeindex.symbols_without_vectors(self.con))
-        self.assertEqual("1", db.meta_get(self.con, "vecfix"))
 
     def test_missing_vectors_heal_again(self):
-        """The rebuild is not one-shot: a file indexed without embeddings heals on
-        the next index_root even when vecfix already says done."""
+        """The rebuild is not one-shot: a file whose symbols lost their vectors is
+        re-embedded on the next index_root."""
         if not embed.available():
             self.skipTest("embeddings unavailable")
-        db.meta_set(self.con, "vecfix", "1")
         self.con.execute(
             "DELETE FROM sym_vec WHERE id IN (SELECT id FROM sym WHERE file = 'src/service.py')")
         self.con.commit()
         self.assertEqual(["src/service.py"], codeindex.symbols_without_vectors(self.con))
         codeindex.index_root(self.con, _TMP)
         self.assertEqual([], codeindex.symbols_without_vectors(self.con))
+
+    def test_short_embedding_batch_is_dropped(self):
+        """A batch shorter than the symbols must not shift vectors onto neighbours."""
+        real = embed.embed
+        embed.embed = lambda texts: [real(texts[0])] if texts else []
+        try:
+            files, symbols, _ = codeindex.index_paths(
+                self.con, _TMP, [os.path.join(_TMP, "src", "service.py")], force=True)
+        finally:
+            embed.embed = real
+        self.assertEqual(files, 1)
+        self.assertEqual(4, symbols)
+        rows = self.con.execute(
+            "SELECT id FROM sym_vec WHERE id IN (SELECT id FROM sym WHERE file = 'src/service.py')"
+        ).fetchall()
+        self.assertEqual([], rows)
+        # the symbols themselves survive, and the next index_root re-embeds them
+        self.assertEqual(["src/service.py"], codeindex.symbols_without_vectors(self.con))
+        if embed.available():
+            codeindex.index_root(self.con, _TMP)
+            self.assertEqual([], codeindex.symbols_without_vectors(self.con))
 
     def test_callers_and_refs(self):
         callers = search.callers(self.con, "build_index")
@@ -171,7 +189,24 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertIn("Store.load", outline)
         stats = mcp_server.call_tool(self.con, "index_stats", {})
         self.assertIn("files", stats)
+        self.assertIn("symbols with a vector", stats)
         self.assertEqual(len(mcp_server.TOOLS), 13)
+
+    def test_mcp_code_search_without_vectors(self):
+        """useEmbed=false searches exact tokens only, like --no-embed in the CLI."""
+        hits = mcp_server.call_tool(self.con, "code_search",
+                                    {"query": "build_index", "useEmbed": False})
+        self.assertIn("build_index", hits)
+        nonsense = mcp_server.call_tool(self.con, "code_search",
+                                        {"query": "zzzqqqxxxyyy", "useEmbed": False})
+        self.assertIn("exact tokens", nonsense)
+        self.assertNotIn("relevance floor", nonsense)
+
+    def test_mcp_facts_without_vectors(self):
+        """facts_search honours useEmbed=false: the fact is found by tokens."""
+        out = mcp_server.call_tool(self.con, "facts_search",
+                                   {"query": "cooling fan", "useEmbed": False})
+        self.assertIn("cooling fan", out.lower())
 
     def test_mcp_path_filter_stays_inside_root(self):
         """A path outside the root is rejected, not used as a LIKE pattern."""

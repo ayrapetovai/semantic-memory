@@ -298,5 +298,6 @@ def stats(con):
             # coverage, not availability: the model can be installed while the
             # index still holds symbols without a vector
             "embedded": db.meta_get(con, "embedded") == "1",
+            "vector_symbols": vecs, "vector_total": syms,
             "vector_coverage": "%d/%d" % (vecs, syms),
             "root": db.meta_get(con, "root")}
