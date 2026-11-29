@@ -433,6 +433,12 @@ Known limits:
 - Vector search is a brute-force NumPy scan; above `ANN_WARN` (50 000) symbols
   `index_stats` prints a warning. The optional `vec` extra (`sqlite-vec`) is reserved
   for a future ANN backend; the fallback always works.
+- The embedding matrix is unpacked once per index generation and kept in memory, so a
+  long-running MCP server does not re-read the BLOBs on every query (on a 284-symbol
+  project: 4 ms per query cached, 8 ms without the cache). `db.bump_vecgen()` advances
+  the generation on every index write, so a rebuild — also one made by another process —
+  invalidates the cache on the next query. Matrices beyond ~80 MB are built for that one
+  query and not kept. Ranking is exact either way: the scan still covers every symbol.
 - The indexes are files in `.indexes` under the current working directory (not in
   git): sessions with different cwd work in parallel and do not interfere with each
   other. Run `cli gc` to remove databases whose project root no longer exists.

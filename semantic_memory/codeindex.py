@@ -69,6 +69,7 @@ def reset_code(con):
     con.execute("DELETE FROM sym")
     con.execute("DELETE FROM file")
     con.execute("DELETE FROM meta WHERE k LIKE 'file:%' OR k LIKE 'hash:%'")
+    db.bump_vecgen(con)
     con.commit()
 
 
@@ -185,6 +186,7 @@ def index_paths(con, root, paths, force=False):
              ", ".join(fp.imports[:20])),
         )
         files += 1
+    db.bump_vecgen(con)
     con.commit()
     return files, symbols, [rp for rp, _, _, _ in parsed]
 

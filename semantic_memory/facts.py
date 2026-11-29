@@ -181,6 +181,7 @@ def rebuild_facts(con, force=False):
         purge_topic(con, topic)
         db.meta_set(con, "fact:" + topic, "")
         changed.append(topic)
+    db.bump_vecgen(con)
     con.commit()
     return len(read_entries()), changed
 

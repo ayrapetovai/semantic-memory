@@ -78,3 +78,19 @@ def meta_get(con, k):
 
 def meta_set(con, k, v):
     con.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (k, v))
+
+
+VEC_GEN = "vecgen"
+
+
+def bump_vecgen(con):
+    """Advance the generation stamp of the embedding tables.
+
+    search keeps the unpacked embedding matrix in memory, and a write to
+    fact_vec/sym_vec does not change ids or row counts when a file is reindexed
+    with the same number of symbols. The stamp is what makes a rebuild — also one
+    made by another process — invalidate that cache on the next query.
+    """
+    con.execute(
+        "INSERT INTO meta (k, v) VALUES (?, '1') "
+        "ON CONFLICT(k) DO UPDATE SET v = CAST(v AS INTEGER) + 1", (VEC_GEN,))

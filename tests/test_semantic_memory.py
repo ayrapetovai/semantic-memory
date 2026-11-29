@@ -129,6 +129,44 @@ class SemanticMemoryTest(unittest.TestCase):
         codeindex.index_root(self.con, _TMP)
         self.assertEqual([], codeindex.symbols_without_vectors(self.con))
 
+    def test_vector_matrix_cached_across_queries(self):
+        """The embedding matrix is unpacked once per index generation, not per query."""
+        if not embed.available():
+            self.skipTest("fastembed is not installed")
+        search.clear_vector_cache()
+        first = search.search_symbols(self.con, "store load json", 4)
+        self.assertEqual(1, len(search._VEC_CACHE))
+        second = search.search_symbols(self.con, "store load json", 4)
+        self.assertEqual([h["qual"] for h in first], [h["qual"] for h in second])
+        self.assertEqual(1, len(search._VEC_CACHE))
+
+    def test_vector_cache_invalidated_by_vector_write(self):
+        """Deleting a vector keeps ids and counts, so only the generation stamp makes the
+        cached matrix answer with the new state."""
+        if not embed.available():
+            self.skipTest("fastembed is not installed")
+        search.clear_vector_cache()
+        rid = self.con.execute("SELECT id FROM sym WHERE qual = 'Store.load'").fetchone()[0]
+        self.assertIn(rid, search._vec(self.con, "sym_vec", "store load json", 8))
+        self.con.execute("DELETE FROM sym_vec WHERE id = ?", (rid,))
+        db.bump_vecgen(self.con)
+        self.con.commit()
+        self.assertNotIn(rid, search._vec(self.con, "sym_vec", "store load json", 8))
+        codeindex.index_paths(self.con, _TMP,
+                              [os.path.join(_TMP, "src", "service.py")], force=True)
+        self.assertEqual([], codeindex.symbols_without_vectors(self.con))
+
+    def test_vector_cache_variants_are_bounded(self):
+        """lang and path are separate matrices; the cache holds a few of them, no more."""
+        if not embed.available():
+            self.skipTest("fastembed is not installed")
+        search.clear_vector_cache()
+        for lang, path in ((None, None), ("python", None), (None, "src"),
+                           ("javascript", None), (None, "src/panel.js"),
+                           ("python", "src")):
+            search.search_symbols(self.con, "build index", 4, lang=lang, path_filter=path)
+        self.assertLessEqual(len(search._VEC_CACHE), search._VEC_CACHE_CAP)
+
     def test_short_embedding_batch_is_dropped(self):
         """A batch shorter than the symbols must not shift vectors onto neighbours."""
         real = embed.embed

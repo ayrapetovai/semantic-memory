@@ -4,6 +4,7 @@ Two areas — facts (memory\*.md) and code symbols — are ranked separately and
 mixed: the LLM finds the code first, then reads a symbol in full.
 """
 
+import math
 import re
 import sqlite3
 
@@ -57,25 +58,91 @@ def _fts_count(con, table, query, limit, where=None, args=None):
     return [rid for _, rid in scored[:limit]]
 
 
-def _vec(con, table, query, limit, where=None, args=None, min_sim=None,
-         return_scores=False):
-    vectors = embed.embed([query[:config.MAX_EMBED_CHARS]])
-    if not vectors:
-        return []
+# The embedding matrix is unpacked once per index generation and kept in memory.
+# Unpacking 50k blobs costs ~0.9 s and dominates the query; against the matrix the
+# same query costs ~0.1 s. db.bump_vecgen() moves the stamp on every vector write,
+# so a rebuild — including one from another process — drops these entries rather
+# than answering from embeddings that no longer exist.
+_VEC_CACHE = {}
+_VEC_CACHE_CAP = 4              # filter variants kept per database
+_VEC_CACHE_FLOATS = 20_000_000  # ~80 MB of float32; larger matrices are not cached
+
+
+def clear_vector_cache():
+    """Forget the cached matrices. Tests use it; index writes invalidate on their own."""
+    _VEC_CACHE.clear()
+
+
+def _db_file(con):
+    listed = con.execute("PRAGMA database_list").fetchall()
+    return listed[-1][2] if listed else ""
+
+
+def _vector_matrix(con, table, where, args):
+    """(vectors, norms, ids) for one filter variant; None when the table is missing."""
+    key = (_db_file(con), table, where, tuple(args or []),
+           db.meta_get(con, db.VEC_GEN))
+    cached = _VEC_CACHE.get(key)
+    if cached is not None:
+        return cached
     sql = "SELECT id, emb FROM %s" % table
     if where:
         sql += " WHERE " + where
     try:
         rows = con.execute(sql, args or []).fetchall()
     except sqlite3.OperationalError:
-        return []
+        return None
     if not rows:
+        return None
+    ids = [rid for rid, _ in rows]
+    vectors = [embed.unpack(b) for _, b in rows]
+    try:
+        import numpy as np
+        mat = np.array(vectors, dtype=np.float32)
+        norms = np.linalg.norm(mat, axis=1)
+        norms[norms == 0] = 1.0
+        entry = (mat, norms, ids)
+    except ImportError:
+        norms = [math.sqrt(sum(c * c for c in v)) or 1.0 for v in vectors]
+        entry = (vectors, norms, ids)
+    if sum(len(v) for v in vectors) > _VEC_CACHE_FLOATS:
+        return entry  # too large to hold in RAM; built for this query only
+    if len(_VEC_CACHE) >= _VEC_CACHE_CAP:
+        _VEC_CACHE.pop(next(iter(_VEC_CACHE)))
+    _VEC_CACHE[key] = entry
+    return entry
+
+
+def _score_matrix(entry, query):
+    """Cosine of `query` against the cached matrix, as (score, id) pairs."""
+    vectors, norms, ids = entry
+    try:
+        import numpy as np
+        scores = vectors @ np.asarray(query, dtype=np.float32)
+        scores /= np.linalg.norm(query) or 1.0
+        scores /= norms
+        return sorted(zip(scores.tolist(), ids), key=lambda pair: pair[0], reverse=True)
+    except ImportError:
+        qn = math.sqrt(sum(c * c for c in query)) or 1.0
+        scored = [(sum(a * b for a, b in zip(query, v)) / (qn * n), rid)
+                  for (v, n), rid in zip(zip(vectors, norms), ids)]
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return scored
+
+
+def _vec(con, table, query, limit, where=None, args=None, min_sim=None,
+         return_scores=False):
+    vectors = embed.embed([query[:config.MAX_EMBED_CHARS]])
+    if not vectors:
         return []
-    scores = embed.cosine(vectors[0], rows)
+    entry = _vector_matrix(con, table, where, args)
+    if entry is None:
+        return []
+    scored = _score_matrix(entry, vectors[0])
     if min_sim is not None:
-        scores = [pair for pair in scores if pair[0] >= min_sim]
-    scores = scores[:limit]
-    return scores if return_scores else [rid for _, rid in scores]
+        scored = [pair for pair in scored if pair[0] >= min_sim]
+    scored = scored[:limit]
+    return scored if return_scores else [rid for _, rid in scored]
 
 
 def merge(ranks, window=60):
