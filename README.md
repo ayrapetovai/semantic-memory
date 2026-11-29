@@ -72,6 +72,28 @@ The first embedding downloads the multilingual MiniLM model (~241 MB) into
 `.models`. Extras: `embeddings` (fastembed), `vec` (sqlite-vec, optional) and
 `dev` (pytest, ruff). Without fastembed, search still works on exact tokens.
 
+## Uninstall
+
+```bash
+./uninstall.sh                  # the plan, nothing changes
+./uninstall.sh --apply          # config entries, plugin copies, pip uninstall, orphaned index DBs
+./uninstall.sh --apply --global # also ~/.config/opencode/opencode.jsonc, which affects every project
+./uninstall.sh --apply --purge  # also .venv/, .models/, all of .indexes/ and memory/
+./uninstall.sh --apply --config other/opencode.jsonc --keep-plugin --no-kill
+```
+
+Dry run by default; every edited config file is copied to `<file>.uninstall-backup` first, so the edit
+is reversible. Keep one component with `--keep-config`, `--keep-plugin`, `--keep-python`,
+`--keep-indexes`, `--keep-models` or `--keep-memory`. `--no-kill` stops only the MCP server and the
+bridge processes — the plugin restarts a killed bridge three times before giving up, so removing the
+config entries is what keeps the service off. `memory/` is deleted only with `--remove-memory` or
+`--purge`, into a tar archive first unless `--no-backup`: `memory/*.md` holds the decisions distilled
+from past sessions and cannot be recovered afterwards.
+
+Windows has no bash: stop the processes, drop the `mcp.servers` `semantic-memory` block from the
+config, delete `.opencode/plugins/semantic-memory`, then
+`.venv\Scripts\python.exe -m pip uninstall semantic-memory`.
+
 ## Running
 
 It builds the same way on Windows and Linux; only the path to python in the venv
@@ -236,10 +258,17 @@ index stay in Python, the plugin only sends commands. It no longer hashes the co
 tree on `recall`/`add`/`stats`; only `reindex` scans. The bridge opens the same database
 as the MCP server; `journal_mode=WAL` and `busy_timeout` let them work in parallel. A
 topic keeps at most `config.MAX_TOPIC_BULLETS` bullets; older ones move under
-`## Archive` instead of being deleted. Requests during a bridge restart are queued
-(bounded at 64); after three failed restarts memory stays disabled and logs once to
-stderr. Python for the bridge: option `python` → `SEMANTIC_MEMORY_PYTHON` →
-`.venv/bin/python` (`.venv\Scripts\python.exe` on Windows) → `python3`.
+`## Archive` instead of being deleted.
+One server runs sessions from several projects at once, so the project directory is
+resolved per event (`event.location` → `session.get`) and each directory gets its own
+bridge: `memory/*.md` and `.indexes/` always belong to the session's own project, never
+to the directory that loaded the plugin. When the server reports no directory, memory is
+skipped instead of guessed. Requests during a bridge restart are queued (bounded at 64);
+after three failed restarts memory stays disabled and logs once to stderr. Idle bridges
+are stopped after `SEMANTIC_MEMORY_IDLE_MS` (default 10 minutes) and at most 32 are kept.
+Python for the bridge: option
+`python` → `SEMANTIC_MEMORY_PYTHON` → `.venv/bin/python` (`.venv\Scripts\python.exe` on
+Windows) → `python3`.
 
 Options are only applied when the plugin is attached explicitly (auto-discovery uses
 the defaults):
@@ -258,6 +287,7 @@ the defaults):
         "excludeTopics": ["chat", "state"],
         "minSim": 0.45,
         "debug": false,
+        "logFile": "/tmp/semantic-memory.log",
         "recallK": 5,
         "chatTopic": "chat",
         "stateTopic": "state",
@@ -274,6 +304,8 @@ reason distill is opt-in. `captureChat: true` writes user turns (redacted) into
 `memory/chat.md`; `distill: true` also extracts decisions. `debug: true` (or
 `SEMANTIC_MEMORY_DEBUG=1`) writes recall/inject/distill/redaction counts to stderr —
 together with `opencode run --print-logs` you see `[semantic-memory] inject → system: N`.
+A server that already runs keeps the plugin's stderr out of the CLI's output, so
+`logFile` appends the same lines to a file (a debug aid; never required).
 `SEMANTIC_MEMORY_TIMEOUT_MS` (default 10 000; reindex keeps at least 30 000) bounds a
 request so a dead bridge never hangs a hook.
 
