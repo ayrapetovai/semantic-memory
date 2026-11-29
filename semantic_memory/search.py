@@ -193,6 +193,7 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
     else:
         fts = _fts_count(con, "sym_fts", query, want, where, args)
         vec, vec_scored = [], []
+        ranks = [fts]
     fts_ids, vec_ids = set(fts), set(vec)
     sims = {rid: s for s, rid in vec_scored}
     query_words = set(query_tokens(query))
@@ -287,11 +288,15 @@ def file_map(con, path_filter=None, limit=40):
 def stats(con):
     facts = con.execute("SELECT COUNT(*) FROM fact").fetchone()[0]
     syms = con.execute("SELECT COUNT(*) FROM sym").fetchone()[0]
+    vecs = con.execute("SELECT COUNT(*) FROM sym_vec").fetchone()[0]
     files = con.execute("SELECT COUNT(*) FROM file").fetchone()[0]
     calls = con.execute("SELECT COUNT(*) FROM call").fetchone()[0]
     by_lang = con.execute(
         "SELECT lang, COUNT(*) FROM file GROUP BY lang ORDER BY 2 DESC").fetchall()
     return {"facts": facts, "symbols": syms, "files": files, "calls": calls,
             "languages": {lang: n for lang, n in by_lang},
+            # coverage, not availability: the model can be installed while the
+            # index still holds symbols without a vector
             "embedded": db.meta_get(con, "embedded") == "1",
+            "vector_coverage": "%d/%d" % (vecs, syms),
             "root": db.meta_get(con, "root")}

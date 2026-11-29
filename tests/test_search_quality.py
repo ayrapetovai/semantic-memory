@@ -34,8 +34,9 @@ class SearchQualityTest(unittest.TestCase):
         cls.con.close()
 
     def test_nonsense_query_returns_nothing(self):
-        self.assertEqual([], search.search_facts(self.con, "asdkjhasd qwerty", k=5))
-        self.assertEqual([], search.search_facts(self.con, "zzzqqqxxxyyy plugh", k=5))
+        if embed.available():
+            self.assertEqual([], search.search_facts(self.con, "asdkjhasd qwerty", k=5))
+            self.assertEqual([], search.search_facts(self.con, "zzzqqqxxxyyy plugh", k=5))
         # the floor is configurable: a strict floor still leaves FTS hits
         self.assertTrue(search.search_facts(self.con, "hybrid ranking", k=5,
                                             min_sim=0.99))
@@ -78,21 +79,30 @@ class SymbolFloorTest(unittest.TestCase):
         cls.con.close()
 
     def test_nonsense_query_returns_nothing(self):
+        # without vectors the floor never runs, so an empty result proves nothing
+        if not embed.available():
+            self.skipTest("embeddings unavailable")
         self.assertEqual([], search.search_symbols(
             self.con, "zzzqqqxxxyyy mxyzptk plugh", k=5))
 
     def test_meaning_query_reports_provenance(self):
+        if not embed.available():
+            self.skipTest("embeddings unavailable")
         hits = search.search_symbols(self.con, "fuse rankings into one sorted list", k=5)
         self.assertTrue(hits)
         self.assertEqual("merge_ranks", hits[0]["qual"])
-        self.assertIn(hits[0]["via"], ("fts", "vec", "both"))
-        if hits[0]["via"] != "fts":
-            self.assertGreaterEqual(hits[0]["sim"], config.MIN_VECTOR_SIM)
+        # the meaning branch must be what found it, not the token branch
+        self.assertNotEqual("fts", hits[0]["via"])
+        self.assertGreaterEqual(hits[0]["sim"], config.MIN_VECTOR_SIM)
 
     def test_strict_floor_keeps_exact_token_hits(self):
+        if not embed.available():
+            self.skipTest("embeddings unavailable")
         hits = search.search_symbols(self.con, "merge_ranks", k=5, min_sim=0.99)
         self.assertTrue(hits)
         self.assertEqual("merge_ranks", hits[0]["qual"])
+        self.assertEqual("fts", hits[0]["via"])
+        self.assertIsNone(hits[0]["sim"])
 
     def test_min_sim_reaches_symbol_search(self):
         """A raised floor must filter the vector branch, not be ignored."""

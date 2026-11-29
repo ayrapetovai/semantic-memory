@@ -62,6 +62,13 @@ class CliTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertIn("removed 0", result.stdout)
         self.assertNotIn("Traceback", result.stderr)
+        # the count must actually count: delete a file and re-index
+        os.remove(os.path.join(project, "b.py"))
+        gone = self.run_cli("index", "--root", project)
+        self.assertEqual(0, gone.returncode, gone.stderr)
+        self.assertIn("removed 1", gone.stdout)
+        self.assertNotIn("removed 0", gone.stdout)
+        self.assertNotIn("Traceback", gone.stderr)
 
     def test_code_min_sim_reaches_search(self):
         """`code` must forward --min-sim; ignoring it left the default floor in force."""
@@ -86,6 +93,18 @@ class CliTest(unittest.TestCase):
         self.assertIn("merge_ranks", strict.stdout)
         self.assertIn("via=fts", strict.stdout)
         self.assertNotIn("sim=", strict.stdout)
+
+    def test_no_embed_empty_message_blames_tokens_not_floor(self):
+        """With --no-embed nothing was filtered, so the floor must not be blamed."""
+        project = os.path.join(self.tmp, "project")
+        os.makedirs(project, exist_ok=True)
+        with open(os.path.join(project, "engine.py"), "w", encoding="utf-8") as f:
+            f.write("def merge_ranks(ranks):\n    return sorted(ranks)\n")
+        self.run_cli("index", "--root", project)
+        result = self.run_cli("code", "zzzqqqxxxyyy", "--no-embed", "--root", project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("exact tokens", result.stdout)
+        self.assertNotIn("relevance floor", result.stdout)
 
     def test_lint_and_gc_are_available(self):
         lint = self.run_cli("lint")

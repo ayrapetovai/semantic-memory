@@ -18,7 +18,7 @@ import argparse
 import os
 import sys
 
-from . import codeindex, config, db, facts, gc, mcp_server, search
+from . import codeindex, config, db, embed, facts, gc, mcp_server, search
 
 
 def root(args):
@@ -82,8 +82,8 @@ def main(argv=None):
         print("facts: %d · files: %d · symbols: %d · calls: %d"
               % (st["facts"], st["files"], st["symbols"], st["calls"]))
         print("languages: %s" % ", ".join("%s:%d" % kv for kv in st["languages"].items()))
-        print("embeddings: %s · model: %s" %
-              ("on" if st["embedded"] else "off", config.MODEL_NAME))
+        print("embeddings: %s · %s symbols with a vector · model: %s" %
+              ("on" if st["embedded"] else "off", st["vector_coverage"], config.MODEL_NAME))
         return 0
 
     if cmd == "add":
@@ -115,8 +115,12 @@ def main(argv=None):
         hits = search.search_symbols(con, args.arg, args.k, args.lang, args.path,
                                      use_embed=not args.no_embed, min_sim=args.min_sim)
         if not hits:
-            print("no symbols above the relevance floor: refine the wording "
-                  "or search an exact name with `symbol`")
+            # the floor only bites when a vector branch ran; --no-embed or a missing
+            # model means nothing was filtered, so blaming the floor here is a lie
+            why = ("no symbols matched the exact tokens"
+                   if args.no_embed or not embed.available()
+                   else "no symbols above the relevance floor")
+            print("%s: refine the wording or search an exact name with `symbol`" % why)
             return 0
         for s in hits:
             sim = " sim=%.2f" % s["sim"] if s.get("sim") is not None else ""

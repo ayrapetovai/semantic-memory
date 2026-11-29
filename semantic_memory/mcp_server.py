@@ -13,7 +13,7 @@ import json
 import os
 import sys
 
-from . import codeindex, config, db, facts, search
+from . import codeindex, config, db, embed, facts, search
 
 PROTOCOL = "2024-11-05"
 SERVER = {"name": "semantic-memory", "version": "1.0.0"}
@@ -156,7 +156,12 @@ def _norm_path(path):
 def call_tool(con, name, args):
     args = args or {}
     if args.get("path"):
-        args["path"] = _norm_path(args["path"])
+        p = _norm_path(args["path"])
+        # the filter is a LIKE pattern, but it must still name a path inside the
+        # root: `..` and absolute paths outside it leak file names from elsewhere
+        if config.safe_path(root(), p) is None:
+            return "path escapes the project root: %r" % args["path"]
+        args["path"] = p
     if name == "code_search":
         min_sim = args.get("minSim")
         hits = search.search_symbols(con, args.get("query", ""),
@@ -164,6 +169,10 @@ def call_tool(con, name, args):
                                      args.get("lang"), args.get("path"),
                                      min_sim=min_sim)
         if not hits:
+            # without vectors nothing was filtered, so the floor is not the reason
+            if not embed.available():
+                return ("No symbols match the query on exact tokens. Rephrase it, "
+                        "or use `symbol` with an exact name.")
             return ("No symbols match the query above the relevance floor. "
                     "Rephrase it, or use `symbol` with an exact name.")
         parts = ["Symbols found:"]
@@ -300,11 +309,16 @@ def call_tool(con, name, args):
         if st["symbols"] > config.ANN_WARN:
             warn = ("\n  warning: %d symbols; vector search is a brute-force scan "
                     "(install sqlite-vec or scope the index)" % st["symbols"])
+        total, with_vec = st["vector_coverage"].split("/")
+        if int(with_vec) != int(total):
+            warn += ("\n  warning: %s symbols have no vector, so they are invisible to "
+                     "meaning search; run index_rebuild with embeddings available"
+                     % st["vector_coverage"])
         return "semantic-memory index\n  root: %s\n  files: %d\n  symbols: %d\n" \
-               "  calls: %d\n  languages: %s\n  embeddings: %s%s" % (
+               "  calls: %d\n  languages: %s\n  embeddings: %s · %s symbols with a vector%s" % (
             st["root"], st["files"], st["symbols"], st["calls"],
             ", ".join("%s:%d" % (k, v) for k, v in st["languages"].items()),
-            "on" if st["embedded"] else "off", warn)
+            "on" if st["embedded"] else "off", st["vector_coverage"], warn)
 
     raise ValueError("unknown tool %r" % name)
 
