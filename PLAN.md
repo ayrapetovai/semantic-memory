@@ -118,6 +118,9 @@ Do not change default text output in the same commit as schema expansion.
 
 ## 4. Phase 1 — Index freshness and snapshot correctness
 
+**Status: done** (2026-11-30). Implemented in `freshness.py`, `codeindex.py`,
+`search.py`, `mcp_server.py`, CLI and bridge; covered by `tests/test_freshness.py`.
+
 ### 4.1 Schema changes
 
 In `semantic_memory/db.py`:

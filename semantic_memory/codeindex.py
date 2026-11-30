@@ -5,8 +5,10 @@ SYMBOL_ID_BASE + file_index * 10000 + position. A file is rebuilt only when its
 sha256 changed; a deleted file is dropped from the index.
 """
 
+import datetime
 import hashlib
 import os
+import subprocess
 
 from . import codeparse, config, db, embed
 
@@ -18,26 +20,65 @@ def rel(path, root):
     return p
 
 
+def _eligible_file(path):
+    """Whether a path is a code file within the indexing limits."""
+    ext = os.path.splitext(path)[1].lower()
+    if ext in config.SKIP_SUFFIXES or ext not in config.CODE_EXT:
+        return False
+    try:
+        return os.path.getsize(path) <= config.MAX_FILE_BYTES
+    except OSError:
+        return False
+
+
+def _walk_code(root):
+    """Yield eligible code files under root in a stable order."""
+    root = os.path.abspath(root)
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(
+            d for d in dirnames
+            if d not in config.SKIP_DIRS
+            and (not d.startswith(".") or d in config.ALLOW_DOT_DIRS))
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            if _eligible_file(full):
+                yield full
+
+
 def iter_code(root):
     """Files worth indexing (languages from config.CODE_EXT)."""
-    root = os.path.abspath(root)
-    out = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames
-                       if d not in config.SKIP_DIRS
-                       and (not d.startswith(".") or d in config.ALLOW_DOT_DIRS)]
-        for name in filenames:
-            ext = os.path.splitext(name)[1].lower()
-            if ext in config.SKIP_SUFFIXES or ext not in config.CODE_EXT:
-                continue
-            full = os.path.join(dirpath, name)
-            try:
-                if os.path.getsize(full) > config.MAX_FILE_BYTES:
-                    continue
-            except OSError:
-                continue
-            out.append(full)
-    return sorted(out)
+    return sorted(_walk_code(root))
+
+
+def index_targets(root, sub=None):
+    """Files for a full or partial rebuild.
+
+    `sub` may name a directory or a single source file. A missing path yields an
+    empty list so an explicit rebuild reports "no changes" instead of crashing.
+    """
+    if not sub:
+        return iter_code(root)
+    full = config.safe_path(root, sub)
+    if full is None:
+        raise ValueError("path escapes the project root: %r" % sub)
+    if os.path.isdir(full):
+        return iter_code(full)
+    return [full] if os.path.isfile(full) and _eligible_file(full) else []
+
+
+def _now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(
+        timespec="seconds").replace("+00:00", "Z")
+
+
+def _git_head(root):
+    """HEAD of the indexed tree, or None outside a git repository."""
+    try:
+        return subprocess.check_output(
+            ["git", "-C", root, "rev-parse", "HEAD"],
+            text=True, stderr=subprocess.DEVNULL, timeout=2).strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
 
 
 def file_base(con, rel_path):
@@ -69,7 +110,8 @@ def reset_code(con):
     con.execute("DELETE FROM ref")
     con.execute("DELETE FROM sym")
     con.execute("DELETE FROM file")
-    con.execute("DELETE FROM meta WHERE k LIKE 'file:%' OR k LIKE 'hash:%'")
+    con.execute("DELETE FROM meta WHERE k LIKE 'file:%' OR k LIKE 'hash:%'"
+                " OR k IN ('index_head', 'index_head_time')")
     db.bump_vecgen(con)
     con.commit()
 
@@ -116,24 +158,35 @@ def fts_text(sym):
 
 def index_paths(con, root, paths, force=False):
     """Index the given files, skipping unchanged ones. Returns (files, symbols, changed)."""
+    root = os.path.abspath(root)
+    db.meta_set(con, "root", root)
     parsed = []
     for full in paths:
         rp = rel(full, root)
         try:
             with open(full, "r", encoding="utf-8-sig", errors="replace") as f:
                 text = f.read()
+                st = os.fstat(f.fileno())
         except OSError:
             continue
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        row = con.execute("SELECT hash FROM file WHERE path = ?", (rp,)).fetchone()
+        row = con.execute("SELECT hash, mtime_ns FROM file WHERE path = ?",
+                          (rp,)).fetchone()
         if not force and row and row[0] == digest:
+            # The content is unchanged, but remember the new mtime so a `touch`
+            # does not keep the file marked stale until the next content edit.
+            if row[1] != st.st_mtime_ns:
+                con.execute("UPDATE file SET mtime_ns = ? WHERE path = ?",
+                            (st.st_mtime_ns, rp))
             continue
         fp = codeparse.parse(full, text)
-        parsed.append((rp, fp, digest, len(text.encode("utf-8"))))
+        parsed.append((rp, fp, digest, len(text.encode("utf-8")),
+                       st.st_mtime_ns))
     if not parsed:
+        con.commit()
         return 0, 0, []
 
-    texts = [embed_text(s) for _, fp, _, _ in parsed
+    texts = [embed_text(s) for _, fp, _, _, _ in parsed
              for s in fp.symbols[:MAX_SYMBOLS_PER_FILE]]
     vectors = embed.embed(texts)
     if vectors is not None and len(vectors) != len(texts):
@@ -142,7 +195,8 @@ def index_paths(con, root, paths, force=False):
         vectors = None
     files = 0
     symbols = 0
-    for rp, fp, digest, size in parsed:
+    indexed_at = _now_iso()
+    for rp, fp, digest, size, mtime_ns in parsed:
         purge_file(con, rp)
         base = file_base(con, rp)
         # vectors follow the order of parsed files, so a symbol takes start + i;
@@ -181,15 +235,62 @@ def index_paths(con, root, paths, force=False):
                 con.execute("INSERT INTO ref (name, file, line) VALUES (?, ?, ?)",
                             (name, rp, line))
         con.execute(
-            "INSERT INTO file (path, lang, lines, bytes, hash, summary, imports)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO file (path, lang, lines, bytes, hash, summary, imports,"
+            " mtime_ns, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (rp, fp.lang, len(fp.lines), size, digest, summarize(fp),
-             ", ".join(fp.imports[:20])),
+             ", ".join(fp.imports[:20]), mtime_ns, indexed_at),
         )
         files += 1
     db.bump_vecgen(con)
     con.commit()
-    return files, symbols, [rp for rp, _, _, _ in parsed]
+    return files, symbols, [rp for rp, _, _, _, _ in parsed]
+
+
+def live_name_candidates(con, root, name, limit=5):
+    """Files that may contain an unindexed symbol, bounded on a miss only.
+
+    Fresh indexed files are skipped: their symbols are already in the index. Files
+    that are new, missing freshness metadata, or stale since indexing are checked
+    by path or by the first `MISS_SCAN_BYTES` of their contents.
+    """
+    name = (name or "").strip()
+    if not name:
+        return []
+    needles = {name.lower()}
+    leaf = name.split(".")[-1]
+    if leaf and leaf != name:
+        needles.add(leaf.lower())
+    indexed = {rp: mtime for rp, mtime in con.execute(
+        "SELECT path, mtime_ns FROM file").fetchall()}
+    found = []
+    scanned = 0
+    for full in _walk_code(root):
+        if scanned >= config.MISS_SCAN_FILES:
+            break
+        scanned += 1
+        rp = rel(full, root)
+        try:
+            mtime_ns = os.stat(full).st_mtime_ns
+        except OSError:
+            continue
+        stored = indexed.get(rp)
+        if stored is not None and stored == mtime_ns:
+            continue
+        low_path = rp.lower()
+        if any(needle in low_path for needle in needles):
+            found.append(rp)
+        else:
+            try:
+                with open(full, "r", encoding="utf-8-sig", errors="replace") as f:
+                    text = f.read(config.MISS_SCAN_BYTES)
+            except OSError:
+                continue
+            low_text = text.lower()
+            if any(needle in low_text for needle in needles):
+                found.append(rp)
+        if len(found) >= limit:
+            break
+    return found
 
 
 def symbols_without_vectors(con):
@@ -217,7 +318,12 @@ def index_root(con, root, force=False):
             index_paths(con, root, [os.path.join(root, rp) for rp in stale], force=True)
     # no `vecfix` flag: the rebuild above is unconditional per run, and the coverage
     # numbers in stats() report the real state instead of a stale one-shot marker
-    db.meta_set(con, "root", os.path.abspath(root))
     db.meta_set(con, "embedded", "1" if embed.available() else "0")
+    head = _git_head(root)
+    if head:
+        db.meta_set(con, "index_head", head)
+        db.meta_set(con, "index_head_time", _now_iso())
+    else:
+        con.execute("DELETE FROM meta WHERE k IN ('index_head', 'index_head_time')")
     con.commit()
     return files, symbols, changed, removed

@@ -4,11 +4,13 @@ Two areas — facts (memory\*.md) and code symbols — are ranked separately and
 mixed: the LLM finds the code first, then reads a symbol in full.
 """
 
+import difflib
 import math
+import os
 import re
 import sqlite3
 
-from . import codeparse, config, db, embed
+from . import codeparse, config, db, embed, freshness
 
 TOKEN_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9_]+")
 
@@ -19,6 +21,24 @@ def query_tokens(query):
     for t in tokens:
         out.extend(codeparse.split_identifiers(t))
     return [t for t in dict.fromkeys(out) if len(t) > 1]
+
+
+def _annotate(con, rows, key="file"):
+    root = db.meta_get(con, "root") or os.getcwd()
+    states = {}
+    for row in rows:
+        path = row.get(key)
+        if path:
+            if path not in states:
+                states[path] = freshness.file_state(con, root, path)
+            row["freshness"] = states[path]
+    return rows
+
+
+def _like_contains(value):
+    """LIKE pattern + escape char for a literal substring match."""
+    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return "%" + escaped + "%", "\\"
 
 
 def _fts(con, table, query, limit, where=None, args=None):
@@ -285,13 +305,14 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
             if not (query_words & own) and sims.get(rid, 0.0) < config.MIN_VECTOR_STRONG_SIM:
                 if not thin:
                     continue
-        out.append({"id": rid, "score": round(score, 4), "via": via,
-                    "sim": round(sims[rid], 3) if rid in sims else None,
-                    "file": row[0], "qual": row[1], "kind": row[2], "start": row[3],
-                    "end": row[4], "sig": row[5], "doc": row[6]})
+        item = {"id": rid, "score": round(score, 4), "via": via,
+                "sim": round(sims[rid], 3) if rid in sims else None,
+                "file": row[0], "qual": row[1], "kind": row[2], "start": row[3],
+                "end": row[4], "sig": row[5], "doc": row[6]}
+        out.append(item)
         if len(out) >= k:
             break
-    return out
+    return _annotate(con, out)
 
 
 def symbol_by_name(con, name, k=8):
@@ -306,8 +327,37 @@ def symbol_by_name(con, name, k=8):
             "SELECT id, file, qual, kind, start, end, sig, doc FROM sym "
             "WHERE qual LIKE ? OR name LIKE ? ORDER BY length(qual), file LIMIT ?",
             ("%s%%" % name, "%s%%" % name, k)).fetchall()
-    return [{"id": r[0], "file": r[1], "qual": r[2], "kind": r[3], "start": r[4],
-             "end": r[5], "sig": r[6], "doc": r[7]} for r in rows]
+    return _annotate(con, [
+        {"id": r[0], "file": r[1], "qual": r[2], "kind": r[3],
+         "start": r[4], "end": r[5], "sig": r[6], "doc": r[7]}
+        for r in rows])
+
+
+def symbol_candidates(con, name, k=5):
+    """Nearest indexed symbols for a miss, with a simple similarity score."""
+    name = (name or "").strip()
+    if not name:
+        return []
+    total = con.execute("SELECT COUNT(*) FROM sym").fetchone()[0]
+    sql = "SELECT id, file, qual, kind, start FROM sym "
+    if total <= 5000:
+        rows = con.execute(sql + "LIMIT 5000").fetchall()
+    else:
+        pattern, escape = _like_contains(name)
+        rows = con.execute(
+            sql + "WHERE qual LIKE ? ESCAPE ? OR name LIKE ? ESCAPE ? LIMIT 500",
+            (pattern, escape, pattern, escape)).fetchall()
+    low = name.lower()
+    scored = []
+    for rid, file, qual, kind, start in rows:
+        if not qual:
+            continue
+        ratio = difflib.SequenceMatcher(None, low, qual.lower()).ratio()
+        scored.append((ratio, len(qual), rid, file, qual, kind, start))
+    scored.sort(key=lambda row: (-row[0], row[1], row[4]))
+    return [{"id": row[2], "file": row[3], "qual": row[4], "kind": row[5],
+             "start": row[6], "score": round(row[0], 3)}
+            for row in scored[:k] if row[0] > 0.35]
 
 
 def symbol_body(con, rid):
@@ -315,8 +365,9 @@ def symbol_body(con, rid):
                       "WHERE id = ?", (rid,)).fetchone()
     if not row:
         return None
-    return {"file": row[0], "qual": row[1], "kind": row[2], "start": row[3],
+    item = {"file": row[0], "qual": row[1], "kind": row[2], "start": row[3],
             "end": row[4], "body": row[5][:config.MAX_BODY_CHARS]}
+    return _annotate(con, [item])[0]
 
 
 def callers(con, name, k=20):
@@ -334,7 +385,9 @@ def callers(con, name, k=20):
         "GROUP BY COALESCE(s.file, c.file), c.line "
         "ORDER BY COALESCE(s.file, c.file), c.line LIMIT ?",
         (name, k)).fetchall()
-    return [{"file": r[0], "qual": r[1], "kind": r[2], "line": r[3]} for r in rows]
+    return _annotate(con, [
+        {"file": r[0], "qual": r[1], "kind": r[2], "line": r[3]}
+        for r in rows])
 
 
 def callees(con, qual, k=30):
@@ -347,7 +400,7 @@ def callees(con, qual, k=30):
 def references(con, name, k=25):
     rows = con.execute("SELECT file, line FROM ref WHERE name = ? LIMIT ?",
                        (name, k)).fetchall()
-    return [{"file": r[0], "line": r[1]} for r in rows]
+    return _annotate(con, [{"file": r[0], "line": r[1]} for r in rows])
 
 
 def file_map(con, path_filter=None, limit=40):
@@ -359,8 +412,9 @@ def file_map(con, path_filter=None, limit=40):
     sql += " ORDER BY path LIMIT ?"
     args.append(limit)
     rows = con.execute(sql, args).fetchall()
-    return [{"path": r[0], "lang": r[1], "lines": r[2], "summary": r[3]}
-            for r in rows]
+    return _annotate(con, [
+        {"path": r[0], "lang": r[1], "lines": r[2], "summary": r[3]}
+        for r in rows], key="path")
 
 
 def stats(con):

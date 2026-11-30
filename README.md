@@ -17,7 +17,8 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
   - `codeparse.py` — code parsing: Python through `ast`, other languages
     (js/ts/go/rust/c/cpp/cs/rb/php) — definition line + body extent by braces;
   - `codeindex.py` — walk of the root, symbols, calls, references, file summary;
-    a file is rebuilt only when its sha256 changes;
+    a file is rebuilt only when its sha256 changes. Changed or deleted files are
+    marked stale in search results; `index_rebuild` accepts a file or directory;
   - `search.py` — hybrid: SQLite FTS5 over tokens (including camelCase splitting) +
     MiniLM vectors, merged by rank;
   - `mcp_server.py` — MCP server on stdio, 13 tools, no external dependencies;
@@ -28,6 +29,7 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
 - `.opencode/plugins/semantic-memory/` — OpenCode V2 plugin: automatic capture of the
   dialogue and injection of recalled facts (see "Automatic memory").
 - `tests/test_semantic_memory.py` — smoke tests for parsing, index, search and MCP.
+- `tests/test_freshness.py` — stale snapshots, single-file rebuild and symbol misses.
 - `tests/test_bridge.py` — smoke test for the NDJSON bridge.
 - `tests/test_init_plugin.py` — smoke test for plugin delivery into a code root;
   the other `tests/test_*.py` cover retrieval quality, dedupe, fact lifecycle,

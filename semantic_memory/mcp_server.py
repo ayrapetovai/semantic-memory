@@ -13,7 +13,7 @@ import json
 import os
 import sys
 
-from . import codeindex, config, db, embed, facts, search
+from . import codeindex, config, db, embed, facts, freshness, search
 
 PROTOCOL = "2024-11-05"
 SERVER = {"name": "semantic-memory", "version": "1.0.0"}
@@ -108,9 +108,10 @@ TOOLS = [
          "staleDays": {"type": "integer", "description": "Age in days for a stale fact."}}}},
     {"name": "index_rebuild",
      "description": "Rebuild the code index under the project root (changed files) or "
-                    "completely (force=true). Call it after a large code change.",
+                    "completely (force=true). Call it after a large code change, or "
+                    "with a single file path to refresh just that file.",
      "inputSchema": {"type": "object", "properties": {
-         "path": {"type": "string", "description": "Subdirectory for a partial rebuild."},
+         "path": {"type": "string", "description": "File or directory for a partial rebuild."},
          "force": {"type": "boolean", "description": "Full rebuild, including embeddings."}}}},
     {"name": "index_stats",
      "description": "Index state: number of facts, files, symbols, calls and languages.",
@@ -144,6 +145,7 @@ def _fmt_symbol(s):
     if s.get("via"):
         sim = " sim=%.2f" % s["sim"] if s.get("sim") is not None else ""
         head += " via=%s%s" % (s["via"], sim)
+    head += freshness.marker(s.get("freshness"))
     doc = (s.get("doc") or "").strip().replace("\n", " ")[:160]
     sig = (s.get("sig") or "").strip()[:200]
     return "%s\n    %s%s" % (head, sig, ("\n    doc: " + doc) if doc else "")
@@ -156,6 +158,28 @@ def _norm_path(path):
     if p.lower().startswith(base.lower()):
         p = p[len(base):]
     return p
+
+
+def _fmt_miss(con, name):
+    """A symbol miss that separates a typo from an unindexed/stale file."""
+    name = str(name or "").strip()
+    lines = ["Symbol %r is not in the index." % name]
+    candidates = search.symbol_candidates(con, name, 5) if name else []
+    if candidates:
+        lines.append("Nearest indexed symbols:")
+        for c in candidates:
+            lines.append("  %s  (%s:%d, score %.2f)" % (
+                c["qual"], c["file"], c["start"], c["score"]))
+    likely = codeindex.live_name_candidates(con, root(), name, limit=3) if name else []
+    if likely:
+        lines.append("Likely unindexed or stale file(s):")
+        for path in likely:
+            lines.append("  " + path)
+        lines.append("Reindex with: index_rebuild(path=%r)" % likely[0])
+    if not candidates and not likely:
+        lines.append("No indexed or on-disk source under the project root defines %r."
+                     % name)
+    return "\n".join(lines)
 
 
 def call_tool(con, name, args):
@@ -193,14 +217,16 @@ def call_tool(con, name, args):
     if name == "symbol":
         found = search.symbol_by_name(con, args.get("name", ""))
         if not found:
-            return "Symbol %r not found. Try code_search." % args.get("name")
+            return _fmt_miss(con, args.get("name", ""))
         parts = []
         for s in found:
             parts.append(_fmt_symbol(s))
             if args.get("body", True):
                 body = search.symbol_body(con, s["id"])
                 if body:
-                    parts.append("    body:\n" + _numbered(body["body"], s["start"]))
+                    note = freshness.snapshot_note(body.get("freshness"))
+                    label = "    body (%s):\n" % note if note else "    body:\n"
+                    parts.append(label + _numbered(body["body"], s["start"]))
         return "\n".join(parts)
 
     if name == "callers":
@@ -208,8 +234,9 @@ def call_tool(con, name, args):
         if not rows:
             return "Nothing calls %r in the index." % args.get("name")
         return "Called from:\n" + "\n".join(
-            "  %s:%d  %s [%s]" % (r["file"], r["line"],
-                                 r["qual"] or "(module)", r["kind"] or "module")
+            "  %s:%d  %s [%s]%s" % (
+                r["file"], r["line"], r["qual"] or "(module)",
+                r["kind"] or "module", freshness.marker(r.get("freshness")))
             for r in rows)
 
     if name == "callees":
@@ -223,7 +250,8 @@ def call_tool(con, name, args):
         if not rows:
             return "%r is not referenced in indexed files." % args.get("name")
         return "Used in:\n" + "\n".join(
-            "  %s:%d" % (r["file"], r["line"]) for r in rows)
+            "  %s:%d%s" % (r["file"], r["line"],
+                          freshness.marker(r.get("freshness"))) for r in rows)
 
     if name == "file_outline":
         rp = args.get("path", "")
@@ -232,7 +260,8 @@ def call_tool(con, name, args):
             "ORDER BY start", (rp,)).fetchall()
         if not rows:
             return "File %r is not indexed." % rp
-        return "Outline of %s:\n" % rp + "\n".join(
+        state = freshness.file_state(con, root(), rp)
+        return "Outline of %s%s:\n" % (rp, freshness.marker(state)) + "\n".join(
             "  %d-%d  %s [%s]  %s" % (r[2], r[3], r[0], r[1], (r[4] or "")[:120])
             for r in rows)
 
@@ -256,8 +285,9 @@ def call_tool(con, name, args):
         if not rows:
             return "No files in the index. Call index_rebuild."
         return "Project files:\n" + "\n".join(
-            "  %s (%s, %d lines) — %s" % (r["path"], r["lang"], r["lines"], r["summary"])
-            for r in rows)
+            "  %s (%s, %d lines) — %s%s" % (
+                r["path"], r["lang"], r["lines"], r["summary"],
+                freshness.marker(r.get("freshness"))) for r in rows)
 
     if name == "facts_search":
         hits = search.search_facts(con, args.get("query", ""),
@@ -305,11 +335,11 @@ def call_tool(con, name, args):
 
     if name == "index_rebuild":
         sub = args.get("path")
-        base = config.safe_path(root(), sub) if sub else root()
-        if base is None:
-            return "path escapes the project root: %r" % sub
+        try:
+            paths = codeindex.index_targets(root(), sub)
+        except ValueError as exc:
+            return str(exc)
         force = bool(args.get("force"))
-        paths = codeindex.iter_code(base)
         files, symbols, changed = codeindex.index_paths(con, root(), paths, force=force)
         return "Index: %d files, %d symbols, %d rebuilt (%s)." % (
             files, symbols, len(changed), ", ".join(changed[:12]) or "no changes")

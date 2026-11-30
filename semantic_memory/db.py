@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS fact_vec (id INTEGER PRIMARY KEY, emb BLOB);
 
 CREATE TABLE IF NOT EXISTS file (
   path TEXT PRIMARY KEY, lang TEXT, lines INTEGER, bytes INTEGER,
-  hash TEXT, summary TEXT, imports TEXT
+  hash TEXT, summary TEXT, imports TEXT, mtime_ns INTEGER, indexed_at TEXT
 );
 CREATE TABLE IF NOT EXISTS sym (
   id INTEGER PRIMARY KEY, file TEXT, name TEXT, qual TEXT, kind TEXT,
@@ -55,6 +55,12 @@ def _migrate(con):
         con.execute("ALTER TABLE fact ADD COLUMN added TEXT")
     if "superseded" not in cols:
         con.execute("ALTER TABLE fact ADD COLUMN superseded TEXT")
+
+    file_cols = {r[1] for r in con.execute("PRAGMA table_info(file)").fetchall()}
+    if "mtime_ns" not in file_cols:
+        con.execute("ALTER TABLE file ADD COLUMN mtime_ns INTEGER")
+    if "indexed_at" not in file_cols:
+        con.execute("ALTER TABLE file ADD COLUMN indexed_at TEXT")
 
 
 def connect(db_path=None):

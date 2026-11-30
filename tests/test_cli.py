@@ -41,6 +41,24 @@ class CliTest(unittest.TestCase):
         self.assertNotIn("unrecognized", result.stderr)
         self.assertIn("flow", result.stdout)
 
+    def test_index_accepts_single_file(self):
+        project = os.path.join(self.tmp, "project")
+        os.makedirs(project, exist_ok=True)
+        with open(os.path.join(project, "alpha.py"), "w", encoding="utf-8") as f:
+            f.write("def alpha():\n    return 1\n")
+        with open(os.path.join(project, "beta.py"), "w", encoding="utf-8") as f:
+            f.write("def beta():\n    return 2\n")
+        result = self.run_cli("index", "alpha.py", "--root", project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("rebuilt 1", result.stdout)
+        found = self.run_cli("symbol", "alpha", "--root", project)
+        self.assertEqual(0, found.returncode, found.stderr)
+        self.assertIn("alpha", found.stdout)
+        self.assertNotIn("[stale", found.stdout)
+        missing = self.run_cli("symbol", "beta", "--root", project)
+        self.assertEqual(1, missing.returncode)
+        self.assertIn("beta.py", missing.stdout)
+
     def test_index_rejects_escaping_path(self):
         project = os.path.join(self.tmp, "project")
         os.makedirs(project, exist_ok=True)

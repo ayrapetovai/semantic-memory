@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Freshness**: indexed files store `mtime_ns` and `indexed_at`; search results
+  mark files changed or deleted since indexing as stale snapshots. The DB schema
+  migrates additively.
+- **Reindex**: `index_rebuild` and the CLI/bridge reindex commands accept a single
+  source file as well as a directory.
+- **Miss diagnostics**: `symbol` misses show nearest indexed names and, within
+  bounded scan limits, likely unindexed or stale files with a reindex hint.
+
 ## 0.2.0 — 2026-11-23
 
 Breaking defaults and facts format; see the upgrade note in the README.

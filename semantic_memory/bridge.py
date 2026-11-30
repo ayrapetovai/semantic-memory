@@ -20,7 +20,7 @@ NOT hashed on every request: recall/add/stats only read the existing index, and
 import json
 import sys
 
-from . import codeindex, config, db, facts, search
+from . import codeindex, db, facts, search
 from .mcp_server import open_db, root
 
 
@@ -36,13 +36,11 @@ def _stats(con):
 
 def _reindex(con, req):
     sub = req.get("path")
-    base = config.safe_path(root(), sub) if sub else root()
-    if base is None:
-        raise ValueError("path escapes the project root: %r" % sub)
     force = bool(req.get("force"))
     if sub:
+        paths = codeindex.index_targets(root(), sub)
         files, symbols, changed = codeindex.index_paths(
-            con, root(), codeindex.iter_code(base), force=force)
+            con, root(), paths, force=force)
         removed = []
     else:
         files, symbols, changed, removed = codeindex.index_root(con, root(), force=force)

@@ -76,6 +76,9 @@ def main():
             f.write("def warm():\n    return 1\n")
         # recall/add/stats no longer hash the tree; reindex is the only trigger.
         # force=true re-reads all files and returns their list.
+        partial = send(proc, {"id": 5, "cmd": "reindex", "path": "src/cache.py"})
+        assert partial["ok"], partial
+        assert any("cache.py" in p for p in partial["changed"]), partial
         stats = send(proc, {"id": 5, "cmd": "stats"})
         assert stats["ok"] and stats["files"] >= 1, stats
         forced = send(proc, {"id": 6, "cmd": "reindex", "force": True})

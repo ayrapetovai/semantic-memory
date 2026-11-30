@@ -18,7 +18,7 @@ import argparse
 import os
 import sys
 
-from . import codeindex, config, db, embed, facts, gc, mcp_server, search
+from . import codeindex, config, db, embed, facts, freshness, gc, mcp_server, search
 
 
 def root(args):
@@ -63,15 +63,18 @@ def main(argv=None):
         return 0
 
     if cmd == "index":
-        base = config.safe_path(root(args), args.arg) if args.arg else root(args)
-        if base is None:
-            print("path escapes the project root: %r" % args.arg)
+        try:
+            if args.arg:
+                paths = codeindex.index_targets(root(args), args.arg)
+                files, symbols, changed = codeindex.index_paths(
+                    con, root(args), paths, force=args.force)
+                removed = []
+            else:
+                files, symbols, changed, removed = codeindex.index_root(
+                    con, root(args), force=args.force)
+        except ValueError as exc:
+            print(str(exc))
             return 1
-        files, symbols, changed = codeindex.index_paths(
-            con, root(args), codeindex.iter_code(base), force=args.force)
-        removed = []
-        if not args.arg:
-            files, symbols, changed, removed = codeindex.index_root(con, root(args), force=args.force)
         print("index: %d files, %d symbols, rebuilt %d, removed %d"
               % (files, symbols, len(changed), len(removed)))
         return 0
@@ -127,9 +130,9 @@ def main(argv=None):
             return 0
         for s in hits:
             sim = " sim=%.2f" % s["sim"] if s.get("sim") is not None else ""
-            print("%s:%d-%d  %s [%s]  %.4f via=%s%s" %
+            print("%s:%d-%d  %s [%s]  %.4f via=%s%s%s" %
                   (s["file"], s["start"], s["end"], s["qual"], s["kind"],
-                   s["score"], s["via"], sim))
+                   s["score"], s["via"], sim, freshness.marker(s.get("freshness"))))
             if s["sig"]:
                 print("    %s" % s["sig"][:120])
         return 0
@@ -137,12 +140,25 @@ def main(argv=None):
     if cmd == "symbol":
         found = search.symbol_by_name(con, args.arg)
         if not found:
-            print("symbol not found")
+            print("Symbol %r is not in the index." % args.arg)
+            for c in search.symbol_candidates(con, args.arg):
+                print("  near: %s  (%s:%d, score %.2f)" % (
+                    c["qual"], c["file"], c["start"], c["score"]))
+            likely = codeindex.live_name_candidates(con, root(args), args.arg)
+            for path in likely:
+                print("  likely unindexed or stale: %s" % path)
+            if likely:
+                print("  reindex with: index %s" % likely[0])
             return 1
         for s in found[:3]:
-            print("%s:%d-%d  %s [%s]" % (s["file"], s["start"], s["end"], s["qual"], s["kind"]))
+            print("%s:%d-%d  %s [%s]%s" % (
+                s["file"], s["start"], s["end"], s["qual"], s["kind"],
+                freshness.marker(s.get("freshness"))))
             body = search.symbol_body(con, s["id"])
             if body:
+                note = freshness.snapshot_note(body.get("freshness"))
+                if note:
+                    print("    body (%s):" % note)
                 for i, line in enumerate(body["body"].splitlines(), s["start"]):
                     print("    %4d | %s" % (i, line))
         return 0
@@ -152,15 +168,16 @@ def main(argv=None):
             rows = search.callers(con, args.arg)
             print("called from:")
             for r in rows:
-                print("  %s:%d  %s [%s]" % (r["file"], r["line"],
-                                            r["qual"] or "(module)",
-                                            r["kind"] or "module"))
+                print("  %s:%d  %s [%s]%s" % (
+                    r["file"], r["line"], r["qual"] or "(module)",
+                    r["kind"] or "module", freshness.marker(r.get("freshness"))))
         elif cmd == "callees":
             print("calls: " + ", ".join(search.callees(con, args.arg)))
         else:
             print("used in:")
             for r in search.references(con, args.arg):
-                print("  %s:%d" % (r["file"], r["line"]))
+                print("  %s:%d%s" % (r["file"], r["line"],
+                                     freshness.marker(r.get("freshness"))))
         return 0
 
     if cmd == "outline":
@@ -169,6 +186,8 @@ def main(argv=None):
         if not rows:
             print("file not indexed")
             return 1
+        state = freshness.file_state(con, root(args), args.arg)
+        print("outline of %s%s:" % (args.arg, freshness.marker(state)))
         for r in rows:
             print("  %d-%d  %s [%s]  %s" % (r[2], r[3], r[0], r[1], (r[4] or "")[:100]))
         return 0
@@ -214,7 +233,9 @@ def main(argv=None):
 
     if cmd == "map":
         for f in search.file_map(con, args.path, args.k):
-            print("  %s (%s, %d lines) — %s" % (f["path"], f["lang"], f["lines"], f["summary"]))
+            print("  %s (%s, %d lines) — %s%s" % (
+                f["path"], f["lang"], f["lines"], f["summary"],
+                freshness.marker(f.get("freshness"))))
         return 0
 
     print("unknown command: %s" % cmd)

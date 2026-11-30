@@ -54,6 +54,10 @@ MAX_EMBED_CHARS = 900         # embedding: signature + docstring + start of body
 MAX_BODY_CHARS = 4000         # symbol body returned to the LLM
 MAX_FILE_BYTES = 220_000
 MAX_EXTENT_LINES = 400
+# A symbol miss may inspect files the index has not seen (or has since changed),
+# but only up to these bounds. The scan runs only on a miss, never on normal search.
+MISS_SCAN_FILES = int(os.environ.get("SEMANTIC_MEMORY_MISS_SCAN_FILES", "2000"))
+MISS_SCAN_BYTES = int(os.environ.get("SEMANTIC_MEMORY_MISS_SCAN_BYTES", "200000"))
 
 SKIP_DIRS = {
     ".git", ".venv", "venv", "node_modules", "dist", "build", "out", "target",
