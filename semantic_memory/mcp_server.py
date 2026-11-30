@@ -3,7 +3,8 @@ r"""semantic-memory MCP server: stdio, JSON-RPC, no external dependencies.
 The harness connects to it as mcpServers/stdio: command — the python from
 semantic-memory\.venv, args — the path to run_mcp.py. The code root is the process
 working directory (the harness session cwd); the index is built lazily on the first
-request and kept in a separate file per root (config.INDEX_DIR).
+request and kept in the XDG cache per root (config.index_dir), with a legacy
+in-worktree `.indexes` file used until migrated.
 
 Answers are text for an LLM to read: `file:lines` + signature, the symbol body in
 full, not JSON fragments.
@@ -125,7 +126,7 @@ def root():
 
 
 def open_db(scan_code=True):
-    """Index for the current root (the process cwd): one file under config.INDEX_DIR.
+    """Index for the current root (the process cwd) under the resolved index path.
 
     `scan_code=False` skips the sha256 walk when the caller only needs facts
     (the bridge calls it for recall/add/stats; the plugin reindexes after edits).

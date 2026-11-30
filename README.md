@@ -10,8 +10,11 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
   of memory): one bullet = one decision, `##` = a section, the topic is the file name.
   New bullets are dated `- (YYYY-MM-DD) decision`; retired decisions go under
   `## Archive` (kept in git, not indexed or injected). Writes are deduplicated and
-  secrets are redacted. The memory/index directories follow the process cwd;
-  override them with `SEMANTIC_MEMORY_MEMORY_DIR` / `SEMANTIC_MEMORY_INDEX_DIR`.
+  secrets are redacted. Memory follows the process cwd; the per-root code index is
+  disposable and lives in `$XDG_CACHE_HOME/semantic-memory/<hash>/`, with a legacy
+  `.indexes/` file still used until migration. Override with
+  `SEMANTIC_MEMORY_MEMORY_DIR` / `SEMANTIC_MEMORY_INDEX_DIR` (or one shared
+  `SEMANTIC_MEMORY_DB` for all roots).
 - `semantic_memory/` — the package:
   - `facts.py` — facts by topic, the index is rebuilt only for changed topics;
   - `codeparse.py` — code parsing: Python through `ast`, other languages
@@ -24,12 +27,14 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
   - `mcp_server.py` — MCP server on stdio, 13 tools, no external dependencies;
   - `bridge.py` — NDJSON bridge for the plugin (`recall` / `add` / `reindex` / `lint` / `stats`);
   - `cli.py` — the same functionality from the command line;
-  - `gc.py` — removes orphaned per-root index databases.
+  - `gc.py` — removes orphaned per-root index databases from the cache and
+    legacy `.indexes/`.
 - `init.py` — venv, packages, model cache, index build, plugin delivery into the code root.
 - `.opencode/plugins/semantic-memory/` — OpenCode V2 plugin: automatic capture of the
   dialogue and injection of recalled facts (see "Automatic memory").
 - `tests/test_semantic_memory.py` — smoke tests for parsing, index, search and MCP.
 - `tests/test_freshness.py` — stale snapshots, single-file rebuild and symbol misses.
+- `tests/test_index_location.py` — XDG cache default, legacy fallback, migration and GC.
 - `tests/test_bridge.py` — smoke test for the NDJSON bridge.
 - `tests/test_init_plugin.py` — smoke test for plugin delivery into a code root;
   the other `tests/test_*.py` cover retrieval quality, dedupe, fact lifecycle,
@@ -98,9 +103,9 @@ The first embedding downloads the multilingual MiniLM model (~241 MB) into
 
 ```bash
 ./uninstall.sh                  # the plan, nothing changes
-./uninstall.sh --apply          # config entries, plugin copies, pip uninstall, orphaned index DBs
+./uninstall.sh --apply          # config entries, plugin copies, pip uninstall, all cached index DBs
 ./uninstall.sh --apply --global # also ~/.config/opencode/opencode.jsonc, which affects every project
-./uninstall.sh --apply --purge  # also .venv/, .models/, all of .indexes/ and memory/
+./uninstall.sh --apply --purge  # also .venv/, .models/, legacy .indexes/ and memory/
 ./uninstall.sh --apply --config other/opencode.jsonc --keep-plugin --no-kill
 ```
 
@@ -110,7 +115,9 @@ is reversible. Keep one component with `--keep-config`, `--keep-plugin`, `--keep
 bridge processes — the plugin restarts a killed bridge three times before giving up, so removing the
 config entries is what keeps the service off. `memory/` is deleted only with `--remove-memory` or
 `--purge`, into a tar archive first unless `--no-backup`: `memory/*.md` holds the decisions distilled
-from past sessions and cannot be recovered afterwards.
+from past sessions and cannot be recovered afterwards. `--apply` removes the whole
+`$XDG_CACHE_HOME/semantic-memory/` cache unless `--keep-indexes`; `--purge` also removes
+legacy `.indexes/` directories.
 
 Windows has no bash: stop the processes, drop the `mcp.servers` `semantic-memory` block from the
 config, delete `.opencode/plugins/semantic-memory`, then
@@ -162,13 +169,18 @@ root is the cwd, overridden with `--root`):
 .venv/bin/python -m semantic_memory.cli facts "cooling fan" --min-sim 0.5 --exclude-topic chat
 .venv/bin/python -m semantic_memory.cli lint [--apply]
 .venv/bin/python -m semantic_memory.cli gc [--days 90] [--dry-run]
+.venv/bin/python -m semantic_memory.cli migrate-index [--to-xdg | --to-legacy] [--force]
 .venv/bin/python -m semantic_memory.cli stats
 ```
 
 `-k` and `--k` are both accepted, before or after the positional argument. The
 `facts`, `lint` and `stats` commands refresh the fact index from `memory/*.md`
-automatically; `gc` deletes only index databases whose project root no longer
-exists (or that are older than `--days`), never the current root.
+automatically; `gc` deletes index databases whose project root no longer exists
+(or that are older than `--days`), never the current root, from both the XDG
+cache and a legacy `.indexes/`. `migrate-index` moves a legacy
+`<root>/.indexes/<hash>.db` into the cache by default (`--to-legacy` moves it
+back; `--force` overwrites an existing destination). It refuses to run while
+`SEMANTIC_MEMORY_DB` or `SEMANTIC_MEMORY_INDEX_DIR` is set.
 
 On Windows use `.venv\Scripts\python.exe` instead of `.venv/bin/python`, and
 `$env:VAR = …` instead of `export VAR=…`. Tests:
@@ -226,11 +238,13 @@ Server: `python /path/to/semantic-memory/run_mcp.py` — can be started from any
 directory; or `python -m semantic_memory.mcp` from the semantic-memory folder (the same
 `mcp_server.serve()` as in `semantic_memory.cli serve`). The code root is the working
 directory of the process (the harness session cwd). The first tool call builds the
-index for the current root into a separate file `.indexes/<hash of root>.db`: each
+index for the current root under `$XDG_CACHE_HOME/semantic-memory/<hash>/`: each
 project keeps its own index, switching directories does not touch other ones, and
-unchanged files are skipped by sha256. `SEMANTIC_MEMORY_DB` sets one shared file for
-all roots (then a new root clears the index of the old one). Facts are read from
-`memory/*.md` in the root of each project — the source is single.
+unchanged files are skipped by sha256. An existing legacy `.indexes/<hash>.db` is
+used until `migrate-index` moves it; `SEMANTIC_MEMORY_INDEX_DIR` overrides the
+directory and `SEMANTIC_MEMORY_DB` sets one shared file for all roots (then a new
+root clears the index of the old one). Facts are read from `memory/*.md` in the
+root of each project — the source is single.
 
 ### OpenCode
 
@@ -298,11 +312,12 @@ topic keeps at most `config.MAX_TOPIC_BULLETS` bullets; older ones move under
 `## Archive` instead of being deleted.
 One server runs sessions from several projects at once, so the project directory is
 resolved per event (`event.location` → `session.get`) and each directory gets its own
-bridge: `memory/*.md` and `.indexes/` always belong to the session's own project, never
-to the directory that loaded the plugin. When the server reports no directory, memory is
-skipped instead of guessed. Requests during a bridge restart are queued (bounded at 64);
-after three failed restarts memory stays disabled and logs once to stderr. Idle bridges
-are stopped after `SEMANTIC_MEMORY_IDLE_MS` (default 10 minutes) and at most 32 are kept.
+bridge: `memory/*.md` and the project's own index always belong to the session's own
+project, never to the directory that loaded the plugin. When the server reports no
+directory, memory is skipped instead of guessed. Requests during a bridge restart are
+queued (bounded at 64); after three failed restarts memory stays disabled and logs once
+to stderr. Idle bridges are stopped after `SEMANTIC_MEMORY_IDLE_MS` (default 10 minutes)
+and at most 32 are kept.
 These bridge limits are internal `createRegistry` settings (`queueSize` 64, `sweepMs`
 60 s, `maxBridges` 32, `restartDelays` 1/5/15 s); only the timeout and idle age are
 env-overridable, and none are exposed as plugin options.
@@ -491,6 +506,7 @@ Known limits:
   the generation on every index write, so a rebuild — also one made by another process —
   invalidates the cache on the next query. Matrices beyond ~80 MB are built for that one
   query and not kept. Ranking is exact either way: the scan still covers every symbol.
-- The indexes are files in `.indexes` under the current working directory (not in
-  git): sessions with different cwd work in parallel and do not interfere with each
-  other. Run `cli gc` to remove databases whose project root no longer exists.
+- The indexes are files in `$XDG_CACHE_HOME/semantic-memory/` (not in git), one
+  directory per root; sessions with different cwd work in parallel and do not
+  interfere with each other. Run `cli gc` to remove databases whose project root
+  no longer exists, including a legacy `.indexes/` directory.

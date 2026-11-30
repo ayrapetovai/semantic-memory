@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Index location**: per-root code indexes now live in the XDG cache
+  (`$XDG_CACHE_HOME/semantic-memory/<root-hash>/<root-hash>.db`) instead of inside
+  the worktree. A legacy `.indexes/<root-hash>.db` is still used until migrated,
+  with a deprecation warning. `semantic-memory migrate-index [--to-xdg |
+  --to-legacy] [--force]` moves an index safely (checkpoint, lock, copy, verify,
+  then remove the old files). `SEMANTIC_MEMORY_DB` and
+  `SEMANTIC_MEMORY_INDEX_DIR` still override the location; the old `config.INDEX_DIR`
+  constant is a deprecated compatibility alias.
+- **Init/uninstall**: `python init.py --exclude-index` appends `.indexes/` only to
+  `.git/info/exclude`, and `init.py` warns about legacy indexes that are not
+  ignored. `uninstall.sh` removes the shared XDG cache unless `--keep-indexes`;
+  `gc` and the CLI report the resolved cache location.
 - **Freshness**: indexed files store `mtime_ns` and `indexed_at`; search results
   mark files changed or deleted since indexing as stale snapshots. The DB schema
   migrates additively.

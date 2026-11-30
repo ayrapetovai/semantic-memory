@@ -25,7 +25,7 @@ The implementation goal is to make retrieval trustworthy and cheaper without reg
 
 ### Relation to `FIX_BUGS_PLAN.md`
 
-`FIX_BUGS_PLAN.md §4.3` deferred the XDG index move to keep the cwd default for compatibility. This plan supersedes that single decision: Phase 2 implements the XDG default with legacy fallback and migration. `FIX_BUGS_PLAN.md §4.1` stays in force — the MCP server scans once per process, and freshness comes from `index_rebuild` plus the plugin's post-edit reindex hook, not from per-call rescans.
+`FIX_BUGS_PLAN.md §4.3` deferred the XDG cache index move to keep the cwd default for compatibility. This plan supersedes that single decision: Phase 2 implements the XDG cache default with legacy fallback and migration. `FIX_BUGS_PLAN.md §4.1` stays in force — the MCP server scans once per process, and freshness comes from `index_rebuild` plus the plugin's post-edit reindex hook, not from per-call rescans.
 
 ## 2. Feature decisions
 
@@ -33,8 +33,8 @@ The implementation goal is to make retrieval trustworthy and cheaper without reg
 |---|---|---|
 | Freshness metadata | Implement | Highest correctness value. Hash already exists; add mtime/indexed_at/stale reporting and better miss diagnostics. |
 | Auto-reindex every call | Reject | Too expensive. Add single-file rebuild, freshness flags, and rely on the plugin's post-edit reindex hook instead. |
-| Index location | Implement XDG default with legacy fallback/migration | Removes worktree pollution without mutating user source files. |
-| `.git/` index storage | Defer | Worktrees/submodules make `.git` a file in some repos; XDG is simpler and safer. |
+| Index location | Implement XDG cache default with legacy fallback/migration | Removes worktree pollution without mutating user source files. |
+| `.git/` index storage | Defer | Worktrees/submodules make `.git` a file in some repos; XDG cache is simpler and safer. |
 | Auto-edit `.gitignore` | Reject | Mutating user source is risky. Use warning or `.git/info/exclude` opt-in. |
 | Compact `symbol` | Implement | Clear token win. Keep explicit full-body access. |
 | Compact `code_search` | Implement narrowly | Current output is already body-free; add a one-line mode rather than replacing default format. |
@@ -247,29 +247,34 @@ Tests to add:
 
 ## 5. Phase 2 — Index location and worktree pollution
 
+**Status: done** (2026-11-30). Implemented in `config.py`, `migrate.py`, CLI, `gc.py`,
+`init.py`, `uninstall.sh`, README/CHANGELOG; covered by `tests/test_index_location.py`.
+
 ### 5.1 Config changes
 
 In `semantic_memory/config.py`, add:
 
 ```python
-def xdg_state_home():
-    return os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+def xdg_cache_home():
+    return os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
 
 def index_dir(root):
     explicit = os.environ.get("SEMANTIC_MEMORY_INDEX_DIR")
     if explicit:
         return explicit
     key = sha256(os.path.abspath(root))[:16]
-    return os.path.join(xdg_state_home(), "semantic-memory", key)
+    return os.path.join(xdg_cache_home(), "semantic-memory", key)
 ```
 
-Keep `SEMANTIC_MEMORY_DB` as the highest-priority override.
+Use the XDG cache, not the state directory: the index is disposable and can be
+rebuilt or removed at any time without harming user data. Keep
+`SEMANTIC_MEMORY_DB` as the highest-priority override.
 
 Refactor `config.db_path()` to call `index_dir(root)` instead of reading the module-level `INDEX_DIR` constant. Keep `INDEX_DIR` as a deprecated alias for existing importers during the transition, but do not use it for new path resolution.
 
 Legacy fallback:
 
-- If `<root>/.indexes/<root-hash>.db` exists and the XDG DB does not, continue using the legacy path. Resolve this from `root`, not the process cwd: bridge callers may pass an explicit root.
+- If `<root>/.indexes/<root-hash>.db` exists and the XDG cache DB does not, continue using the legacy path. Resolve this from `root`, not the process cwd: bridge callers may pass an explicit root.
 - Print a one-time deprecation warning in CLI/stderr; do not pollute MCP stdout.
 
 ### 5.2 Migration command
@@ -280,9 +285,11 @@ Add CLI command:
 semantic-memory migrate-index [--to-xdg | --to-legacy] [--force]
 ```
 
+Here `--to-xdg` targets the XDG cache directory.
+
 Behavior:
 
-- Resolve legacy and XDG DB paths.
+- Resolve legacy and XDG cache DB paths.
 - Refuse to overwrite without `--force`.
 - Checkpoint WAL before copying:
 
@@ -320,7 +327,7 @@ Changing index path resolution touches every place that reads the old constant o
 - `config.db_path()` — use `index_dir(root)`;
 - `semantic_memory/cli.py` (`gc`) and `semantic_memory/gc.py` — collect from the resolved directory;
 - `init.py` (`index_state`) and plugin init output — report the resolved location;
-- `uninstall.sh` — delete the resolved directory as well as the legacy `.indexes/`;
+- `uninstall.sh` — remove the entire `$XDG_CACHE_HOME/semantic-memory/` cache directory (all project indexes) unless `--keep-indexes`; keep the legacy `.indexes/` purge/orphan handling. Do not delete arbitrary `SEMANTIC_MEMORY_DB` or `SEMANTIC_MEMORY_INDEX_DIR` override paths.
 - README and CHANGELOG — document the new default, the env override, and migration;
 - `tests/test_semantic_memory.py::test_db_per_root_files` — it currently patches `config.INDEX_DIR`; switch it to `SEMANTIC_MEMORY_INDEX_DIR` or patch `config.index_dir`, and keep a small compatibility test for the alias.
 
@@ -329,11 +336,11 @@ Changing index path resolution touches every place that reads the old constant o
 Tests:
 
 - with no env override, fresh project creates no `.indexes/` in cwd;
-- with `XDG_STATE_HOME`, DB is created under `XDG_STATE_HOME/semantic-memory/<hash>/`;
+- with `XDG_CACHE_HOME`, DB is created under `XDG_CACHE_HOME/semantic-memory/<hash>/`;
 - explicit `SEMANTIC_MEMORY_INDEX_DIR` still wins;
 - legacy DB is detected and used with warning;
 - migration moves DB and WAL/SHM safely;
-- uninstall/GC commands find the new location.
+- uninstall removes `$XDG_CACHE_HOME/semantic-memory/`; GC finds the new location.
 
 ## 6. Phase 3 — Token efficiency
 
@@ -741,7 +748,7 @@ SEMANTIC_MEMORY_MEMORY_DIR
    - stale markers, snapshot labeling, symbol miss diagnostics.
 
 3. **Index relocation**
-   - XDG default, legacy fallback, migration command, init warning.
+   - XDG cache default, legacy fallback, migration command, init warning, uninstall cache cleanup.
 
 4. **Compact symbol and path filter**
    - schema, formatter, docs, tests.
@@ -789,7 +796,7 @@ The feature work is complete when:
 |---|---|
 | Freshness checks become expensive | mtime first, hash only when needed, one check per unique file per query. |
 | Schema migrations break old DBs | additive columns, NULL-safe reads, migration tests with old fixture DBs. |
-| XDG move breaks existing installs | legacy fallback and explicit migration command. |
+| XDG cache move breaks existing installs | legacy fallback and explicit migration command. |
 | Migration races with a live index writer | require no active server/CLI, copy-and-verify before deleting old files. |
 | LIKE escaper misses a query path | cover symbol names and facts topics too; test patterns with `_`/`%` in names as well as paths. |
 | Parser changes leave stale call rows | bump parser generation in meta and force reparse. |

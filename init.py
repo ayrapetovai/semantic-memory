@@ -5,11 +5,13 @@ r"""Bootstrap semantic-memory: venv, packages, model cache, index, plugin.
   python init.py --reindex  rebuild the index completely
   python init.py --plugin   copy the plugin into the code root and check the bridge
   python init.py --print    print the opencode.jsonc block for the code root
+  python init.py --exclude-index  add .indexes/ to .git/info/exclude (legacy only)
 
 The ONNX model cache lives in .models (not in git); if it is missing, fastembed
 downloads the model on first use. The code root for the index is the working directory
-where init.py is run (or the SEMANTIC_MEMORY_ROOT variable, expanduser `~`); the index
-is a separate file per root in .indexes. Python in the venv: Windows —
+where init.py is run (or the SEMANTIC_MEMORY_ROOT variable, expanduser `~`); the per-root
+index lives in $XDG_CACHE_HOME/semantic-memory/<hash>/, with an existing legacy .indexes
+file still used until `semantic-memory migrate-index`. Python in the venv: Windows —
 .venv\Scripts\python.exe, Linux and macOS — .venv/bin/python.
 
 The plugin (.opencode/plugins/semantic-memory) lives in this repository and is only
@@ -47,6 +49,73 @@ def code_root():
     return os.path.abspath(os.path.expanduser(value)) if value else os.getcwd()
 
 
+def git_exclude_path():
+    """The repository's .git/info/exclude, or None outside a git worktree."""
+    try:
+        out = subprocess.check_output(
+            ["git", "-C", code_root(), "rev-parse", "--git-path", "info/exclude"],
+            stderr=subprocess.DEVNULL, text=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    path = out.strip()
+    if not path:
+        return None
+    return path if os.path.isabs(path) else os.path.join(code_root(), path)
+
+
+def git_ignores(pattern):
+    """Whether git would ignore pattern in the code root."""
+    try:
+        result = subprocess.run(
+            ["git", "-C", code_root(), "check-ignore", "-q", pattern],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    return result.returncode == 0
+
+
+def legacy_warning():
+    """Warn once about a legacy in-worktree index that is not ignored."""
+    root = code_root()
+    if not config.using_legacy(root) or git_ignores(".indexes/"):
+        return
+    print("warning: semantic-memory is using a legacy in-worktree index at .indexes/",
+          file=sys.stderr)
+    print("Run `semantic-memory migrate-index --to-xdg` or add .indexes/ to your ignore rules.",
+          file=sys.stderr)
+
+
+def exclude_index():
+    """Append .indexes/ to .git/info/exclude; never touch .gitignore."""
+    path = git_exclude_path()
+    if not path:
+        print("not a git repository: %s" % code_root())
+        return False
+    line = ".indexes/"
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = ""
+    except OSError as exc:
+        print("cannot read %s: %s" % (path, exc))
+        return False
+    if any(item.strip() == line for item in text.splitlines()):
+        print("already excluded: %s" % path)
+        return True
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            if text and not text.endswith("\n"):
+                f.write("\n")
+            f.write(line + "\n")
+    except OSError as exc:
+        print("cannot update %s: %s" % (path, exc))
+        return False
+    print("excluded %s in %s" % (line, path))
+    return True
+
+
 def venv_python():
     """Python with semantic-memory installed: the venv if it exists, else this interpreter."""
     return VENV_PY if os.path.isfile(VENV_PY) else sys.executable
@@ -67,8 +136,8 @@ def ensure_model_cache():
 
 
 def index_state():
-    """Number and size of per-root index files under the index directory."""
-    directory = config.INDEX_DIR
+    """Number and size of per-root index files in the resolved index directory."""
+    directory = os.path.dirname(config.db_path(code_root()))
     if not os.path.isdir(directory):
         return "0 files"
     files = [f for f in os.listdir(directory) if f.endswith(".db")]
@@ -92,6 +161,7 @@ def lint_state():
 
 
 def check():
+    legacy_warning()
     print("venv: %s" % ("present" if os.path.isfile(VENV_PY) else "missing"))
     print("model cache: %s" % ("present" if os.path.isdir(CACHE) and os.listdir(CACHE) else "missing"))
     print("code root: %s" % code_root())
@@ -245,6 +315,12 @@ def main(argv=None):
     if "--print" in argv and "--plugin" not in argv:
         print(plugin_snippet())
         return 0
+    legacy_warning()
+    if "--exclude-index" in argv:
+        if not exclude_index():
+            return 1
+        if "--plugin" not in argv and "--reindex" not in argv:
+            return 0
     ensure_venv()
     ensure_model_cache()
     reindex(force="--reindex" in argv)

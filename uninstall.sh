@@ -3,8 +3,8 @@
 # package, and the data it produced. Dry run by default; --apply performs the removals.
 #
 #   ./uninstall.sh                    show the plan, change nothing
-#   ./uninstall.sh --apply            config entries, plugin copies, pip uninstall, orphaned index DBs
-#   ./uninstall.sh --apply --purge    also .venv/, .models/, all of .indexes/, and memory/
+#   ./uninstall.sh --apply            config entries, plugin copies, pip uninstall, cached index DBs
+#   ./uninstall.sh --apply --purge    also .venv/, .models/, all legacy .indexes/, and memory/
 #   ./uninstall.sh --apply --global   also edit ~/.config/opencode/opencode.jsonc
 #   ./uninstall.sh --apply --config other/opencode.jsonc --keep-plugin --no-kill
 #
@@ -21,6 +21,8 @@ set -euo pipefail
 
 NAME="semantic-memory"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}"
+INDEX_CACHE="$CACHE_HOME/semantic-memory"
 
 APPLY=0
 PURGE=0
@@ -479,11 +481,15 @@ fi
 
 if ((KEEP_INDEXES)); then
   echo "  skip index databases (--keep-indexes)"
-elif ((PURGE)); then
-  [[ -d "$ROOT/.indexes" ]] && run "delete all index data $ROOT/.indexes" rm -rf "$ROOT/.indexes"
 else
-  # Orphans only: index files whose project root no longer exists.
-  [[ -d "$ROOT/.indexes" ]] && run "collect orphaned index files" "$PYTHON" -m semantic_memory.cli gc
+  # Indexes are disposable: remove the whole XDG cache directory, not just this project.
+  [[ -d "$INDEX_CACHE" ]] && run "delete cached index data $INDEX_CACHE" rm -rf "$INDEX_CACHE"
+  if ((PURGE)); then
+    [[ -d "$ROOT/.indexes" ]] && run "delete all legacy index data $ROOT/.indexes" rm -rf "$ROOT/.indexes"
+  else
+    # Orphans only: legacy index files whose project root no longer exists.
+    [[ -d "$ROOT/.indexes" ]] && run "collect orphaned legacy index files" "$PYTHON" -m semantic_memory.cli gc
+  fi
 fi
 
 if ((KEEP_MODELS)); then

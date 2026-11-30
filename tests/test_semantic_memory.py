@@ -276,15 +276,17 @@ class SemanticMemoryTest(unittest.TestCase):
 
     def test_db_per_root_files(self):
         """Each root keeps its own index file; other roots stay untouched."""
-        old_db, old_dir = config.DB, config.INDEX_DIR
+        old_db = config.DB
+        old_index_dir = os.environ.get("SEMANTIC_MEMORY_INDEX_DIR")
+        index_dir = os.path.join(_TMP, "indexes")
         other = tempfile.mkdtemp()
         try:
             config.DB = None
-            config.INDEX_DIR = os.path.join(_TMP, "indexes")
+            os.environ["SEMANTIC_MEMORY_INDEX_DIR"] = index_dir
             a = config.db_path(_TMP)
             self.assertEqual(a, config.db_path(_TMP + "/"))
             self.assertNotEqual(a, config.db_path(other))
-            self.assertTrue(a.startswith(config.INDEX_DIR))
+            self.assertTrue(a.startswith(index_dir))
             with open(os.path.join(other, "only_other.py"), "w", encoding="utf-8") as f:
                 f.write("def only_other():\n    return 1\n")
 
@@ -301,7 +303,11 @@ class SemanticMemoryTest(unittest.TestCase):
             con_b2 = db.connect(config.db_path(other))
             self.assertEqual(con_b2.execute("SELECT COUNT(*) FROM file").fetchone()[0], 1)
         finally:
-            config.DB, config.INDEX_DIR = old_db, old_dir
+            config.DB = old_db
+            if old_index_dir is None:
+                os.environ.pop("SEMANTIC_MEMORY_INDEX_DIR", None)
+            else:
+                os.environ["SEMANTIC_MEMORY_INDEX_DIR"] = old_index_dir
             os.chdir(_TMP)
 
     def test_mcp_root_follows_cwd(self):
