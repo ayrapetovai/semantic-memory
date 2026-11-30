@@ -2,15 +2,13 @@ r"""Paths, model and limits for semantic-memory.
 
 The project root is the process working directory: there live memory\*.md — the
 single source of memory. The per-root code index is disposable and lives in the
-XDG cache by default; an existing legacy .indexes/<hash>.db is still used until
-migrated. The model cache .models stays next to the package, shared by all
+XDG cache. The model cache .models stays next to the package, shared by all
 projects. Paths can be overridden with SEMANTIC_MEMORY_MEMORY_DIR,
 SEMANTIC_MEMORY_INDEX_DIR and SEMANTIC_MEMORY_DB.
 """
 
 import hashlib
 import os
-import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MEMORY_DIR = os.environ.get("SEMANTIC_MEMORY_MEMORY_DIR") or os.path.join(os.getcwd(), "memory")
@@ -30,54 +28,13 @@ def index_dir(root):
     return os.path.abspath(os.path.expanduser(explicit))
 
 
-def cache_db_path(root):
-    """Cache index file for one root; independent of the legacy fallback."""
-    return os.path.join(index_dir(root), _root_key(root) + ".db")
-
-
-def legacy_index_dir(root):
-    return os.path.join(os.path.abspath(root), ".indexes")
-
-
-def legacy_db_path(root):
-    return os.path.join(legacy_index_dir(root), _root_key(root) + ".db")
-
-
-def using_legacy(root):
-    """True when the old in-worktree DB exists and no cache DB shadows it."""
-    if DB or os.environ.get("SEMANTIC_MEMORY_INDEX_DIR"):
-        return False
-    return (os.path.exists(legacy_db_path(root))
-            and not os.path.exists(cache_db_path(root)))
-
-
-_WARNED_LEGACY = set()
-
-
-def warn_legacy(root):
-    """One stderr warning per root when the legacy in-worktree DB is active."""
-    key = os.path.abspath(root)
-    if key in _WARNED_LEGACY or not using_legacy(root):
-        return
-    _WARNED_LEGACY.add(key)
-    print("warning: semantic-memory is using a legacy in-worktree index at .indexes/",
-          file=sys.stderr)
-    print("Run `semantic-memory migrate-index --to-xdg` or add .indexes/ to your ignore rules.",
-          file=sys.stderr)
-
-
 def db_path(root):
-    """Index file per code root.
+    """Index file for one code root: <hash>/<hash>.db inside index_dir(root).
 
-    The default is $XDG_CACHE_HOME/semantic-memory/<hash>/<hash>.db. If only the
-    old <root>/.indexes/<hash>.db exists, it is used until `migrate-index` moves
-    it. SEMANTIC_MEMORY_DB sets one shared file for all roots and wins over both.
+    SEMANTIC_MEMORY_DB names one shared file for all roots and wins over the
+    per-root location.
     """
-    if DB:
-        return DB
-    if using_legacy(root):
-        return legacy_db_path(root)
-    return cache_db_path(root)
+    return DB or os.path.join(index_dir(root), _root_key(root) + ".db")
 
 
 # Deprecated compatibility alias; new code uses index_dir(root) or db_path(root).

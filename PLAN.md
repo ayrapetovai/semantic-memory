@@ -249,6 +249,9 @@ Tests to add:
 
 **Status: done** (2026-11-30). Implemented in `config.py`, `migrate.py`, CLI, `gc.py`,
 `init.py`, `uninstall.sh`, README/CHANGELOG; covered by `tests/test_index_location.py`.
+The legacy in-worktree fallback was dropped afterwards (2026-12-01): the index is
+cache-only, `migrate.py` and `migrate-index` are gone — see the `Unreleased` entry in
+CHANGELOG. The design below describes the shipped interim state.
 
 ### 5.1 Config changes
 

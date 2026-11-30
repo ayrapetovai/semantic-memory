@@ -1,7 +1,6 @@
 r"""semantic-memory CLI.
 
   python -m semantic_memory.cli index [path] [--force]     index code under the root
-  python -m semantic_memory.cli migrate-index              move the index to the XDG cache
   python -m semantic_memory.cli serve                      MCP server on stdio
   python -m semantic_memory.cli code "hybrid search" [-k 8] [--lang python] [--path sub]
   python -m semantic_memory.cli symbol Class.method        symbol body
@@ -19,7 +18,7 @@ import argparse
 import os
 import sys
 
-from . import codeindex, config, db, embed, facts, freshness, gc, mcp_server, migrate, search
+from . import codeindex, config, db, embed, facts, freshness, gc, mcp_server, search
 
 
 def root(args):
@@ -31,7 +30,7 @@ def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="semantic-memory: fact memory + code index")
-    parser.add_argument("command", help="index|migrate-index|serve|code|symbol|callers|callees|"
+    parser.add_argument("command", help="index|serve|code|symbol|callers|callees|"
                                         "refs|outline|map|facts|add|lint|gc|stats")
     parser.add_argument("arg", nargs="?", default="")
     parser.add_argument("--root", default=None, help="code root of the project (defaults to cwd)")
@@ -49,35 +48,15 @@ def main(argv=None):
     parser.add_argument("--apply", action="store_true", help="lint: remove exact duplicates")
     parser.add_argument("--days", type=int, default=None, help="gc: delete index files older than N days")
     parser.add_argument("--dry-run", action="store_true", help="gc: report without deleting")
-    direction = parser.add_mutually_exclusive_group()
-    direction.add_argument("--to-xdg", action="store_true",
-                           help="migrate-index: move a legacy .indexes DB to the XDG cache")
-    direction.add_argument("--to-legacy", action="store_true",
-                           help="migrate-index: move the XDG cache DB back to .indexes")
     args = parser.parse_args(argv)
 
     rt = root(args)
     cmd = args.command
 
-    if cmd == "migrate-index":
-        try:
-            source, dest, moved = migrate.migrate_index(
-                rt, to_legacy=args.to_legacy, force=args.force)
-        except migrate.MigrationError as exc:
-            print(str(exc))
-            return 1
-        if moved:
-            print("migrate-index: %s -> %s" % (source, dest))
-        else:
-            print("migrate-index: already at %s" % dest)
-        return 0
-
     if cmd == "serve":
-        config.warn_legacy(rt)
         mcp_server.serve()
         return 0
 
-    config.warn_legacy(rt)
     con = db.connect(config.db_path(rt))
 
     # memory/*.md is the source of truth; a fresh or stale DB must not answer
@@ -239,14 +218,10 @@ def main(argv=None):
         if config.DB:
             print("gc: SEMANTIC_MEMORY_DB is set (one shared file); nothing to collect")
             return 0
-        dirs = [config.index_dir(rt), config.legacy_index_dir(rt)]
-        dirs = list(dict.fromkeys(os.path.abspath(d) for d in dirs))
-        found = []
-        for directory in dirs:
-            found.extend(gc.collect(directory, days=args.days, keep_roots=[rt]))
-        found.sort(key=lambda item: item[0])
+        directory = config.index_dir(rt)
+        found = gc.collect(directory, days=args.days, keep_roots=[rt])
         if not found:
-            print("gc: no orphaned index files in %s" % ", ".join(dirs))
+            print("gc: no orphaned index files in %s" % directory)
             return 0
         total = sum(size for _, _, _, size in found) / (1024.0 * 1024.0)
         for path, rp, reason, size in found:

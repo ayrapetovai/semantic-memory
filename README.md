@@ -11,8 +11,7 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
   New bullets are dated `- (YYYY-MM-DD) decision`; retired decisions go under
   `## Archive` (kept in git, not indexed or injected). Writes are deduplicated and
   secrets are redacted. Memory follows the process cwd; the per-root code index is
-  disposable and lives in `$XDG_CACHE_HOME/semantic-memory/<hash>/`, with a legacy
-  `.indexes/` file still used until migration. Override with
+  disposable and lives in `$XDG_CACHE_HOME/semantic-memory/<hash>/`. Override with
   `SEMANTIC_MEMORY_MEMORY_DIR` / `SEMANTIC_MEMORY_INDEX_DIR` (or one shared
   `SEMANTIC_MEMORY_DB` for all roots).
 - `semantic_memory/` — the package:
@@ -27,14 +26,13 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
   - `mcp_server.py` — MCP server on stdio, 13 tools, no external dependencies;
   - `bridge.py` — NDJSON bridge for the plugin (`recall` / `add` / `reindex` / `lint` / `stats`);
   - `cli.py` — the same functionality from the command line;
-  - `gc.py` — removes orphaned per-root index databases from the cache and
-    legacy `.indexes/`.
+  - `gc.py` — removes orphaned per-root index databases from the cache.
 - `init.py` — venv, packages, model cache, index build, plugin delivery into the code root.
 - `.opencode/plugins/semantic-memory/` — OpenCode V2 plugin: automatic capture of the
   dialogue and injection of recalled facts (see "Automatic memory").
 - `tests/test_semantic_memory.py` — smoke tests for parsing, index, search and MCP.
 - `tests/test_freshness.py` — stale snapshots, single-file rebuild and symbol misses.
-- `tests/test_index_location.py` — XDG cache default, legacy fallback, migration and GC.
+- `tests/test_index_location.py` — XDG cache default, env overrides and GC.
 - `tests/test_bridge.py` — smoke test for the NDJSON bridge.
 - `tests/test_init_plugin.py` — smoke test for plugin delivery into a code root;
   the other `tests/test_*.py` cover retrieval quality, dedupe, fact lifecycle,
@@ -105,7 +103,7 @@ The first embedding downloads the multilingual MiniLM model (~241 MB) into
 ./uninstall.sh                  # the plan, nothing changes
 ./uninstall.sh --apply          # config entries, plugin copies, pip uninstall, all cached index DBs
 ./uninstall.sh --apply --global # also ~/.config/opencode/opencode.jsonc, which affects every project
-./uninstall.sh --apply --purge  # also .venv/, .models/, legacy .indexes/ and memory/
+./uninstall.sh --apply --purge  # also .venv/, .models/, leftover .indexes/ and memory/
 ./uninstall.sh --apply --config other/opencode.jsonc --keep-plugin --no-kill
 ```
 
@@ -117,7 +115,7 @@ config entries is what keeps the service off. `memory/` is deleted only with `--
 `--purge`, into a tar archive first unless `--no-backup`: `memory/*.md` holds the decisions distilled
 from past sessions and cannot be recovered afterwards. `--apply` removes the whole
 `$XDG_CACHE_HOME/semantic-memory/` cache unless `--keep-indexes`; `--purge` also removes
-legacy `.indexes/` directories.
+leftover `.indexes/` directories written by older versions.
 
 Windows has no bash: stop the processes, drop the `mcp.servers` `semantic-memory` block from the
 config, delete `.opencode/plugins/semantic-memory`, then
@@ -169,18 +167,14 @@ root is the cwd, overridden with `--root`):
 .venv/bin/python -m semantic_memory.cli facts "cooling fan" --min-sim 0.5 --exclude-topic chat
 .venv/bin/python -m semantic_memory.cli lint [--apply]
 .venv/bin/python -m semantic_memory.cli gc [--days 90] [--dry-run]
-.venv/bin/python -m semantic_memory.cli migrate-index [--to-xdg | --to-legacy] [--force]
 .venv/bin/python -m semantic_memory.cli stats
 ```
 
 `-k` and `--k` are both accepted, before or after the positional argument. The
 `facts`, `lint` and `stats` commands refresh the fact index from `memory/*.md`
 automatically; `gc` deletes index databases whose project root no longer exists
-(or that are older than `--days`), never the current root, from both the XDG
-cache and a legacy `.indexes/`. `migrate-index` moves a legacy
-`<root>/.indexes/<hash>.db` into the cache by default (`--to-legacy` moves it
-back; `--force` overwrites an existing destination). It refuses to run while
-`SEMANTIC_MEMORY_DB` or `SEMANTIC_MEMORY_INDEX_DIR` is set.
+(or that are older than `--days`) from `$XDG_CACHE_HOME/semantic-memory/`, never
+the current root.
 
 On Windows use `.venv\Scripts\python.exe` instead of `.venv/bin/python`, and
 `$env:VAR = …` instead of `export VAR=…`. Tests:
@@ -240,8 +234,7 @@ directory; or `python -m semantic_memory.mcp` from the semantic-memory folder (t
 directory of the process (the harness session cwd). The first tool call builds the
 index for the current root under `$XDG_CACHE_HOME/semantic-memory/<hash>/`: each
 project keeps its own index, switching directories does not touch other ones, and
-unchanged files are skipped by sha256. An existing legacy `.indexes/<hash>.db` is
-used until `migrate-index` moves it; `SEMANTIC_MEMORY_INDEX_DIR` overrides the
+unchanged files are skipped by sha256. `SEMANTIC_MEMORY_INDEX_DIR` overrides the
 directory and `SEMANTIC_MEMORY_DB` sets one shared file for all roots (then a new
 root clears the index of the old one). Facts are read from `memory/*.md` in the
 root of each project — the source is single.
@@ -509,4 +502,5 @@ Known limits:
 - The indexes are files in `$XDG_CACHE_HOME/semantic-memory/` (not in git), one
   directory per root; sessions with different cwd work in parallel and do not
   interfere with each other. Run `cli gc` to remove databases whose project root
-  no longer exists, including a legacy `.indexes/` directory.
+  no longer exists. Earlier versions also wrote `<root>/.indexes/`; that
+  directory is no longer read and can be deleted.

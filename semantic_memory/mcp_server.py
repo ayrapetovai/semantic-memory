@@ -3,8 +3,7 @@ r"""semantic-memory MCP server: stdio, JSON-RPC, no external dependencies.
 The harness connects to it as mcpServers/stdio: command — the python from
 semantic-memory\.venv, args — the path to run_mcp.py. The code root is the process
 working directory (the harness session cwd); the index is built lazily on the first
-request and kept in the XDG cache per root (config.index_dir), with a legacy
-in-worktree `.indexes` file used until migrated.
+request and kept in the XDG cache per root (config.index_dir).
 
 Answers are text for an LLM to read: `file:lines` + signature, the symbol body in
 full, not JSON fragments.

@@ -1,9 +1,8 @@
 r"""Garbage collection for per-root index files.
 
 Each code root gets its own `<hash>/<hash>.db` under the XDG cache; over time a
-machine accumulates databases for directories that no longer exist. The legacy
-in-worktree `.indexes/` directory is collected too. `collect` reports them, `remove`
-deletes the database plus its WAL/SHM companions.
+machine accumulates databases for directories that no longer exist. `collect`
+reports them, `remove` deletes the database plus its WAL/SHM companions.
 """
 
 import os

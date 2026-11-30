@@ -4,7 +4,7 @@
 #
 #   ./uninstall.sh                    show the plan, change nothing
 #   ./uninstall.sh --apply            config entries, plugin copies, pip uninstall, cached index DBs
-#   ./uninstall.sh --apply --purge    also .venv/, .models/, all legacy .indexes/, and memory/
+#   ./uninstall.sh --apply --purge    also .venv/, .models/, leftover .indexes/ dirs, and memory/
 #   ./uninstall.sh --apply --global   also edit ~/.config/opencode/opencode.jsonc
 #   ./uninstall.sh --apply --config other/opencode.jsonc --keep-plugin --no-kill
 #
@@ -485,10 +485,7 @@ else
   # Indexes are disposable: remove the whole XDG cache directory, not just this project.
   [[ -d "$INDEX_CACHE" ]] && run "delete cached index data $INDEX_CACHE" rm -rf "$INDEX_CACHE"
   if ((PURGE)); then
-    [[ -d "$ROOT/.indexes" ]] && run "delete all legacy index data $ROOT/.indexes" rm -rf "$ROOT/.indexes"
-  else
-    # Orphans only: legacy index files whose project root no longer exists.
-    [[ -d "$ROOT/.indexes" ]] && run "collect orphaned legacy index files" "$PYTHON" -m semantic_memory.cli gc
+    [[ -d "$ROOT/.indexes" ]] && run "delete leftover index data $ROOT/.indexes" rm -rf "$ROOT/.indexes"
   fi
 fi
 
