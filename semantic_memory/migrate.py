@@ -1,7 +1,6 @@
 r"""Move a per-root index between the legacy .indexes and the XDG cache."""
 
 import os
-import shutil
 import sqlite3
 
 from . import config, db
@@ -32,13 +31,14 @@ def _lock(path):
     return con
 
 
-def _copy(source, dest):
-    """Copy the database and any sidecars to a temporary destination."""
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    for suffix in db.WAL_SUFFIXES:
-        src = source + suffix
-        if os.path.exists(src):
-            shutil.copy2(src, dest + suffix)
+def _copy(con, dest):
+    """Copy the database to a temporary destination via SQLite's backup API."""
+    db.remove_db(dest)
+    tmp_con = sqlite3.connect(dest)
+    try:
+        con.backup(tmp_con)
+    finally:
+        tmp_con.close()
 
 
 def _verify(path, root):
@@ -61,19 +61,19 @@ def _verify(path, root):
 
 
 def _install(tmp, dest):
-    """Replace the destination with the verified temporary copy."""
+    """Replace the destination with the verified copy."""
     db.remove_db(dest, strict=True)
-    for suffix in db.WAL_SUFFIXES:
-        if os.path.exists(tmp + suffix):
-            os.replace(tmp + suffix, dest + suffix)
+    os.replace(tmp, dest)
 
 
 def migrate_index(root, to_legacy=False, force=False):
     """Move one root's index; return (source, destination, moved).
 
     Without ``--force`` an existing destination is refused. The source is
-    checkpointed and locked first, the copy is verified, and only then are the
-    old files removed.
+    checkpointed, checked for other users, copied through SQLite's backup API
+    into a temporary file, verified, installed, and only then removed. The copy
+    is a consistent snapshot of committed data; WAL sidecars are rebuilt on the
+    next write instead of carried over.
     """
     if config.DB:
         raise MigrationError(
@@ -96,11 +96,11 @@ def migrate_index(root, to_legacy=False, force=False):
     con = _lock(source)
     tmp = dest + ".migrate-%d" % os.getpid()
     try:
-        _copy(source, tmp)
+        _copy(con, tmp)
         _verify(tmp, root)
         _install(tmp, dest)
         tmp = None
-    except OSError as exc:
+    except (OSError, sqlite3.Error) as exc:
         raise MigrationError("could not move %s to %s: %s" % (source, dest, exc))
     finally:
         if tmp:

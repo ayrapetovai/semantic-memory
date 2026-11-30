@@ -123,7 +123,8 @@ class IndexLocationTest(unittest.TestCase):
         self.assertFalse(os.path.exists(cache))
         self.assertEqual(config.db_path(self.root), config.legacy_db_path(self.root))
 
-    def test_migrate_moves_sidecars(self):
+    def test_migrate_drops_stale_sidecars(self):
+        """The destination is rebuilt from the connection, so junk sidecars are not carried."""
         legacy = config.legacy_db_path(self.root)
         cache = config.cache_db_path(self.root)
         make_db(legacy, self.root)
@@ -131,9 +132,36 @@ class IndexLocationTest(unittest.TestCase):
             with open(legacy + suffix, "wb"):
                 pass
         migrate.migrate_index(self.root)
-        for suffix in ("-wal", "-shm"):
-            self.assertTrue(os.path.exists(cache + suffix))
-            self.assertFalse(os.path.exists(legacy + suffix))
+        self.assertFalse(os.path.exists(legacy))
+        self.assertFalse(any(os.path.exists(legacy + suffix) for suffix in ("-wal", "-shm")))
+        con = sqlite3.connect(cache)
+        try:
+            self.assertEqual(con.execute("SELECT v FROM payload").fetchone()[0], "index")
+            self.assertEqual(con.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        finally:
+            con.close()
+
+    def test_migrate_wal_database(self):
+        legacy = config.legacy_db_path(self.root)
+        cache = config.cache_db_path(self.root)
+        os.makedirs(os.path.dirname(legacy), exist_ok=True)
+        con = sqlite3.connect(legacy)
+        try:
+            con.execute("PRAGMA journal_mode=WAL")
+            con.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT)")
+            con.execute("INSERT INTO meta VALUES ('root', ?)", (self.root,))
+            con.execute("CREATE TABLE payload (v TEXT)")
+            con.execute("INSERT INTO payload VALUES ('wal')")
+            con.commit()
+        finally:
+            con.close()
+        migrate.migrate_index(self.root)
+        con = sqlite3.connect(cache)
+        try:
+            self.assertEqual(con.execute("SELECT v FROM payload").fetchone()[0], "wal")
+            self.assertEqual(con.execute("PRAGMA journal_mode").fetchone()[0], "wal")
+        finally:
+            con.close()
 
     def test_migrate_refuses_existing_destination_without_force(self):
         legacy = config.legacy_db_path(self.root)

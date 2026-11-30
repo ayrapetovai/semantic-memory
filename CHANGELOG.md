@@ -6,8 +6,8 @@
   (`$XDG_CACHE_HOME/semantic-memory/<root-hash>/<root-hash>.db`) instead of inside
   the worktree. A legacy `.indexes/<root-hash>.db` is still used until migrated,
   with a deprecation warning. `semantic-memory migrate-index [--to-xdg |
-  --to-legacy] [--force]` moves an index safely (checkpoint, lock, copy, verify,
-  then remove the old files). `SEMANTIC_MEMORY_DB` and
+  --to-legacy] [--force]` moves an index safely (checkpoint, refuse if another
+  process holds it, verified snapshot copy, then remove the old files). `SEMANTIC_MEMORY_DB` and
   `SEMANTIC_MEMORY_INDEX_DIR` still override the location; the old `config.INDEX_DIR`
   constant is a deprecated compatibility alias.
 - **Init/uninstall**: `python init.py --exclude-index` appends `.indexes/` only to
