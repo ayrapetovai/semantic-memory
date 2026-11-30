@@ -465,7 +465,9 @@ floor (default `0.45`, env `SEMANTIC_MEMORY_MIN_SIM`): hits below it are dropped
 before fusion, while exact-token hits always survive, so raising it filters the
 vector branch only. `index_stats` reports embedding coverage as integers
 (`N/N symbols with a vector`). `code_search`'s `path`,
-`file_read` and `index_rebuild` reject paths that escape the project root.
+`file_read` and `index_rebuild` reject paths that escape the project root. Filters
+match literal substrings — `_`, `%` and `\` are escaped as SQL LIKE wildcards, so
+`--path semantic_memory/` cannot reach `semanticXmemory/`.
 Practical split: grep for exact identifiers, config strings and dot-directories;
 `code_search` for "where/how does X work" without the code's vocabulary;
 `callers`/`callees`/`refs` for the graph; `facts_search` for memory.

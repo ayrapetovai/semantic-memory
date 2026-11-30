@@ -74,6 +74,13 @@ Read-only tools should not silently update DB metadata. Hash correction/mtime re
 
 ### 3.2 Add a shared SQL LIKE escaper
 
+**Status: done** (2026-12-01). Implemented in `search.py` as `like_escape`,
+`like_contains` and `like_prefix`, wired into `code_search.path`,
+`project_map.path`, the `symbol_by_name` prefix fallback and `file_map`; covered by
+`tests/test_like_filters.py`. The `topic:`/`file:`/`hash:` patterns are entirely
+literal constants with no user-supplied part, so they stay unescaped. The remaining
+wiring is `symbol.path` (Phase 3).
+
 Current path filters use `LIKE "%value%"` with unescaped `%` and `_`. In SQLite, `_` is a single-character wildcard. This caused unrelated plugin files to match `semantic_memory/` filters.
 
 Add a helper, probably in `semantic_memory/search.py` or a small `sqlutil.py`:

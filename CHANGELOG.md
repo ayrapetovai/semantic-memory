@@ -21,6 +21,10 @@
   source file as well as a directory.
 - **Miss diagnostics**: `symbol` misses show nearest indexed names and, within
   bounded scan limits, likely unindexed or stale files with a reindex hint.
+- **Filters**: every substring filter (`code_search.path`, `project_map.path`,
+  the `symbol_by_name` name fallback) escapes SQL LIKE wildcards through
+  `search.like_contains`/`search.like_prefix`, so `_`, `%` and `\` match literally
+  instead of broadening the search to unrelated files.
 
 ## 0.2.0 — 2026-11-23
 

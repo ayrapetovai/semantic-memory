@@ -35,10 +35,19 @@ def _annotate(con, rows, key="file"):
     return rows
 
 
-def _like_contains(value):
+def like_escape(value):
+    """Escape the LIKE wildcards so a user-supplied value matches literally."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def like_contains(value):
     """LIKE pattern + escape char for a literal substring match."""
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return "%" + escaped + "%", "\\"
+    return "%" + like_escape(value) + "%", "\\"
+
+
+def like_prefix(value):
+    """LIKE pattern + escape char for a literal prefix match."""
+    return like_escape(value) + "%", "\\"
 
 
 def _fts(con, table, query, limit, where=None, args=None):
@@ -263,8 +272,9 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
         clauses.append("lang = ?")
         args.append(lang)
     if path_filter:
-        clauses.append("file LIKE ?")
-        args.append("%" + path_filter + "%")
+        pattern, escape = like_contains(path_filter)
+        clauses.append("file LIKE ? ESCAPE ?")
+        args.extend((pattern, escape))
     where = " AND ".join(clauses) if clauses else None
     vec_clauses = []
     if lang:
@@ -272,7 +282,8 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
             "id IN (SELECT sym.id FROM sym JOIN file ON sym.file = file.path "
             "WHERE file.lang = ?)")
     if path_filter:
-        vec_clauses.append("id IN (SELECT id FROM sym WHERE file LIKE ?)")
+        vec_clauses.append(
+            "id IN (SELECT sym.id FROM sym WHERE file LIKE ? ESCAPE ?)")
     vec_where = " AND ".join(vec_clauses) if vec_clauses else None
     if use_embed:
         fts = _fts(con, "sym_fts", query, want, where, args)
@@ -323,10 +334,12 @@ def symbol_by_name(con, name, k=8):
         "WHERE qual = ? OR name = ? ORDER BY length(qual), file LIMIT ?",
         (name, name, k)).fetchall()
     if not rows:
+        pattern, escape = like_prefix(name)
         rows = con.execute(
             "SELECT id, file, qual, kind, start, end, sig, doc FROM sym "
-            "WHERE qual LIKE ? OR name LIKE ? ORDER BY length(qual), file LIMIT ?",
-            ("%s%%" % name, "%s%%" % name, k)).fetchall()
+            "WHERE qual LIKE ? ESCAPE ? OR name LIKE ? ESCAPE ? "
+            "ORDER BY length(qual), file LIMIT ?",
+            (pattern, escape, pattern, escape, k)).fetchall()
     return _annotate(con, [
         {"id": r[0], "file": r[1], "qual": r[2], "kind": r[3],
          "start": r[4], "end": r[5], "sig": r[6], "doc": r[7]}
@@ -343,7 +356,7 @@ def symbol_candidates(con, name, k=5):
     if total <= 5000:
         rows = con.execute(sql + "LIMIT 5000").fetchall()
     else:
-        pattern, escape = _like_contains(name)
+        pattern, escape = like_contains(name)
         rows = con.execute(
             sql + "WHERE qual LIKE ? ESCAPE ? OR name LIKE ? ESCAPE ? LIMIT 500",
             (pattern, escape, pattern, escape)).fetchall()
@@ -407,8 +420,9 @@ def file_map(con, path_filter=None, limit=40):
     sql = "SELECT path, lang, lines, summary FROM file"
     args = []
     if path_filter:
-        sql += " WHERE path LIKE ?"
-        args.append("%" + path_filter + "%")
+        pattern, escape = like_contains(path_filter)
+        sql += " WHERE path LIKE ? ESCAPE ?"
+        args.extend((pattern, escape))
     sql += " ORDER BY path LIMIT ?"
     args.append(limit)
     rows = con.execute(sql, args).fetchall()
