@@ -76,13 +76,9 @@ def git_ignores(pattern):
 
 def legacy_warning():
     """Warn once about a legacy in-worktree index that is not ignored."""
-    root = code_root()
-    if not config.using_legacy(root) or git_ignores(".indexes/"):
+    if git_ignores(".indexes/"):
         return
-    print("warning: semantic-memory is using a legacy in-worktree index at .indexes/",
-          file=sys.stderr)
-    print("Run `semantic-memory migrate-index --to-xdg` or add .indexes/ to your ignore rules.",
-          file=sys.stderr)
+    config.warn_legacy(code_root())
 
 
 def exclude_index():

@@ -82,6 +82,29 @@ def meta_get(con, k):
     return row[0] if row else None
 
 
+WAL_SUFFIXES = ("", "-wal", "-shm")
+
+
+def remove_db(path, strict=False):
+    """Delete a database and its WAL/SHM companions; missing files are fine.
+
+    strict=True propagates an OSError instead of ignoring it, for callers that
+    must know whether the files really went away.
+    """
+    removed = []
+    for suffix in WAL_SUFFIXES:
+        name = path + suffix
+        try:
+            os.remove(name)
+            removed.append(name)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            if strict:
+                raise
+    return removed
+
+
 def meta_set(con, k, v):
     con.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (k, v))
 

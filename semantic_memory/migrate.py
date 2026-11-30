@@ -4,40 +4,15 @@ import os
 import shutil
 import sqlite3
 
-from . import config
-
-SUFFIXES = ("", "-wal", "-shm")
+from . import config, db
 
 
 class MigrationError(Exception):
     """A migration could not be completed safely."""
 
 
-def _remove(path):
-    """Remove path and its WAL/SHM companions; missing files are fine."""
-    removed = []
-    for suffix in SUFFIXES:
-        name = path + suffix
-        try:
-            os.remove(name)
-            removed.append(name)
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise MigrationError("could not remove %s: %s" % (name, exc))
-    return removed
-
-
-def _discard(path):
-    for suffix in SUFFIXES:
-        try:
-            os.remove(path + suffix)
-        except OSError:
-            pass
-
-
 def _lock(path):
-    """Open the source and take an exclusive lock; fail if another process uses it."""
+    """Open and checkpoint the source; fail if another process still holds it."""
     try:
         con = sqlite3.connect(path)
     except sqlite3.Error as exc:
@@ -45,25 +20,22 @@ def _lock(path):
     try:
         con.execute("PRAGMA busy_timeout=0")
         con.execute("PRAGMA locking_mode=EXCLUSIVE")
-        row = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-        if row and row[0]:
-            raise MigrationError("index is in use: %s" % path)
+        busy = con.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
         con.execute("BEGIN EXCLUSIVE")
-        con.rollback()
-        return con
-    except Exception as exc:
+    except sqlite3.Error as exc:
         con.close()
-        if isinstance(exc, MigrationError):
-            raise
-        if isinstance(exc, sqlite3.Error):
-            raise MigrationError("index is in use or unreadable: %s (%s)" % (path, exc))
-        raise
+        raise MigrationError("index is in use or unreadable: %s (%s)" % (path, exc))
+    con.rollback()
+    if busy:
+        con.close()
+        raise MigrationError("index is in use: %s" % path)
+    return con
 
 
 def _copy(source, dest):
     """Copy the database and any sidecars to a temporary destination."""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    for suffix in SUFFIXES:
+    for suffix in db.WAL_SUFFIXES:
         src = source + suffix
         if os.path.exists(src):
             shutil.copy2(src, dest + suffix)
@@ -78,20 +50,20 @@ def _verify(path, root):
             if not row or row[0] != "ok":
                 detail = row[0] if row else "no result"
                 raise MigrationError("copied index failed integrity_check: %s" % detail)
-            stored = con.execute("SELECT v FROM meta WHERE k = 'root'").fetchone()
+            stored = db.meta_get(con, "root")
         finally:
             con.close()
     except sqlite3.Error as exc:
         raise MigrationError("copied index is unreadable: %s" % exc)
-    if stored and os.path.normcase(os.path.realpath(stored[0])) != \
+    if stored and os.path.normcase(os.path.realpath(stored)) != \
             os.path.normcase(os.path.realpath(root)):
-        raise MigrationError("index belongs to %s, not %s" % (stored[0], root))
+        raise MigrationError("index belongs to %s, not %s" % (stored, root))
 
 
 def _install(tmp, dest):
     """Replace the destination with the verified temporary copy."""
-    _remove(dest)
-    for suffix in SUFFIXES:
+    db.remove_db(dest, strict=True)
+    for suffix in db.WAL_SUFFIXES:
         if os.path.exists(tmp + suffix):
             os.replace(tmp + suffix, dest + suffix)
 
@@ -113,11 +85,7 @@ def migrate_index(root, to_legacy=False, force=False):
     legacy = config.legacy_db_path(root)
     cache = config.cache_db_path(root)
     source, dest = (cache, legacy) if to_legacy else (legacy, cache)
-    if os.path.abspath(source) == os.path.abspath(dest):
-        if os.path.exists(source):
-            return source, dest, False
-        raise MigrationError("no index found at %s" % source)
-    if not os.path.exists(source):
+    if not os.path.exists(source) or os.path.abspath(source) == os.path.abspath(dest):
         if os.path.exists(dest):
             return source, dest, False
         raise MigrationError("no index found at %s" % source)
@@ -132,9 +100,14 @@ def migrate_index(root, to_legacy=False, force=False):
         _verify(tmp, root)
         _install(tmp, dest)
         tmp = None
+    except OSError as exc:
+        raise MigrationError("could not move %s to %s: %s" % (source, dest, exc))
     finally:
         if tmp:
-            _discard(tmp)
+            db.remove_db(tmp)
         con.close()
-    _remove(source)
+    try:
+        db.remove_db(source, strict=True)
+    except OSError as exc:
+        raise MigrationError("could not remove %s: %s" % (source, exc))
     return source, dest, True

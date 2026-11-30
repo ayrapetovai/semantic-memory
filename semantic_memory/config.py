@@ -17,23 +17,17 @@ MEMORY_DIR = os.environ.get("SEMANTIC_MEMORY_MEMORY_DIR") or os.path.join(os.get
 DB = os.environ.get("SEMANTIC_MEMORY_DB")  # override: one shared file for all roots
 
 
-def xdg_cache_home():
-    value = os.environ.get("XDG_CACHE_HOME")
-    if value:
-        return os.path.abspath(os.path.expanduser(value))
-    return os.path.join(os.path.expanduser("~"), ".cache")
-
-
 def _root_key(root):
     return hashlib.sha256(os.path.abspath(root).encode("utf-8")).hexdigest()[:16]
 
 
 def index_dir(root):
-    """Directory for one root's index: XDG cache or SEMANTIC_MEMORY_INDEX_DIR."""
+    """Directory for one root's index: SEMANTIC_MEMORY_INDEX_DIR or the XDG cache."""
     explicit = os.environ.get("SEMANTIC_MEMORY_INDEX_DIR")
-    if explicit:
-        return os.path.abspath(os.path.expanduser(explicit))
-    return os.path.join(xdg_cache_home(), "semantic-memory", _root_key(root))
+    if not explicit:
+        cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+        explicit = os.path.join(cache, "semantic-memory", _root_key(root))
+    return os.path.abspath(os.path.expanduser(explicit))
 
 
 def cache_db_path(root):

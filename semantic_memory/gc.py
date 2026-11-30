@@ -10,6 +10,8 @@ import os
 import sqlite3
 import time
 
+from . import db
+
 
 def collect(index_dir, days=None, keep_roots=()):
     """[(path, root, reason, size)] for orphaned/old index databases."""
@@ -25,10 +27,9 @@ def collect(index_dir, days=None, keep_roots=()):
         try:
             con = sqlite3.connect(path)
             try:
-                row = con.execute("SELECT v FROM meta WHERE k = 'root'").fetchone()
+                root = db.meta_get(con, "root")
             finally:
                 con.close()
-            root = row[0] if row else None
         except sqlite3.Error:
             pass
         if root and os.path.realpath(root) in keep:
@@ -48,11 +49,5 @@ def collect(index_dir, days=None, keep_roots=()):
 
 
 def remove(path):
-    removed = []
-    for suffix in ("", "-wal", "-shm"):
-        try:
-            os.remove(path + suffix)
-            removed.append(path + suffix)
-        except FileNotFoundError:
-            pass
-    return removed
+    """Delete an index database and its WAL/SHM companions."""
+    return db.remove_db(path, strict=True)
