@@ -25,6 +25,16 @@
   the `symbol_by_name` name fallback) escapes SQL LIKE wildcards through
   `search.like_contains`/`search.like_prefix`, so `_`, `%` and `\` match literally
   instead of broadening the search to unrelated files.
+- **Token efficiency (breaking output default)**: `symbol` now returns a header,
+  signature and doc only; request `body: true` or `body: "full"` for the indexed
+  body. New `maxLines` cap, `lines: [start, end]` absolute range (clamped to the
+  symbol; stale files show `[snapshot]` plus a reindex hint) and literal `path`
+  filter. All bodies in one call share `SEMANTIC_MEMORY_SYMBOL_RESULT_MAX_LINES`
+  (default 160). The CLI keeps its full-body default.
+- **Token efficiency**: `code_search.compact` emits one line per hit (also
+  `--compact` in the CLI), and the new `batch` tool runs up to 8 calls with
+  deduplication, per-call error isolation and a shared `maxResultChars` budget
+  (default 20000). MCP tool count is 14.
 
 ## 0.2.0 — 2026-11-23
 

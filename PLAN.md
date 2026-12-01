@@ -78,8 +78,8 @@ Read-only tools should not silently update DB metadata. Hash correction/mtime re
 `like_contains` and `like_prefix`, wired into `code_search.path`,
 `project_map.path`, the `symbol_by_name` prefix fallback and `file_map`; covered by
 `tests/test_like_filters.py`. The `topic:`/`file:`/`hash:` patterns are entirely
-literal constants with no user-supplied part, so they stay unescaped. The remaining
-wiring is `symbol.path` (Phase 3).
+literal constants with no user-supplied part, so they stay unescaped. `symbol.path`
+is wired too (Phase 3).
 
 Current path filters use `LIKE "%value%"` with unescaped `%` and `_`. In SQLite, `_` is a single-character wildcard. This caused unrelated plugin files to match `semantic_memory/` filters.
 
@@ -353,6 +353,10 @@ Tests:
 - uninstall removes `$XDG_CACHE_HOME/semantic-memory/`; GC finds the new location.
 
 ## 6. Phase 3 — Token efficiency
+
+**Status: done** (2026-12-01). Implemented in `config.py`, `search.py`,
+`mcp_server.py` and the CLI; covered by `tests/test_token_efficiency.py`. MCP tool
+count is 14 (13 + `batch`); `format:"json"` and the richer stats remain Phase 6.
 
 ### 6.1 Compact `symbol` by default
 

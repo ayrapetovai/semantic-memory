@@ -454,20 +454,30 @@ Get-Content tests/mcp_requests.jsonl | .venv\Scripts\python.exe -m semantic_memo
 cat tests/mcp_requests.jsonl | .venv/bin/python -m semantic_memory.mcp
 ```
 
-Tools (13): `code_search`, `symbol`, `callers`, `callees`, `references`,
+Tools (14): `code_search`, `batch`, `symbol`, `callers`, `callees`, `references`,
 `file_outline`, `file_read`, `project_map`, `facts_search`, `facts_add`,
 `memory_lint`, `index_rebuild`, `index_stats`. `code_search` accepts `lang`,
-`path`, `minSim` and `useEmbed`; `facts_search` accepts `excludeTopics`,
-`minSim` and `useEmbed`, and both report `via` (`fts`, `vec`, `both`) so recall
-quality is debuggable. `useEmbed: false` drops the vector branch and searches
-exact tokens only, like `--no-embed` in the CLI. `minSim` is the vector-only
-floor (default `0.45`, env `SEMANTIC_MEMORY_MIN_SIM`): hits below it are dropped
-before fusion, while exact-token hits always survive, so raising it filters the
-vector branch only. `index_stats` reports embedding coverage as integers
-(`N/N symbols with a vector`). `code_search`'s `path`,
-`file_read` and `index_rebuild` reject paths that escape the project root. Filters
-match literal substrings — `_`, `%` and `\` are escaped as SQL LIKE wildcards, so
-`--path semantic_memory/` cannot reach `semanticXmemory/`.
+`path`, `minSim`, `useEmbed` and `compact` (one line per hit). `symbol` returns
+only a header, signature and doc by default; `body: true` (or `body: "full"`)
+adds the indexed body, `maxLines` caps it, and `lines: [start, end]` selects
+absolute file lines clamped to the symbol — stale files show `[snapshot]` and a
+reindex hint instead of current lines. `path` filters symbols literally.
+`batch` groups up to 8 calls with per-call error isolation, deduplication and a
+shared `maxResultChars` (default 20000). All symbol bodies in one call
+share `SEMANTIC_MEMORY_SYMBOL_RESULT_MAX_LINES` (default 160); misses scan at
+most `SEMANTIC_MEMORY_MISS_SCAN_FILES` (2000) files and
+`SEMANTIC_MEMORY_MISS_SCAN_BYTES` (200000) bytes each. `facts_search` accepts
+`excludeTopics`, `minSim` and `useEmbed`, and both it and `code_search` report
+`via` (`fts`, `vec`, `both`) so recall quality is debuggable. `useEmbed: false`
+drops the vector branch and searches exact tokens only, like `--no-embed` in the
+CLI. `minSim` is the vector-only floor (default `0.45`, env
+`SEMANTIC_MEMORY_MIN_SIM`): hits below it are dropped before fusion, while
+exact-token hits always survive, so raising it filters the vector branch only.
+`index_stats` reports embedding coverage as integers (`N/N symbols with a
+vector`). `code_search`'s `path`, `file_read` and `index_rebuild` reject paths
+that escape the project root. Filters match literal substrings — `_`, `%` and
+`\` are escaped as SQL LIKE wildcards, so `--path semantic_memory/` cannot reach
+`semanticXmemory/`.
 Practical split: grep for exact identifiers, config strings and dot-directories;
 `code_search` for "where/how does X work" without the code's vocabulary;
 `callers`/`callees`/`refs` for the graph; `facts_search` for memory.

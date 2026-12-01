@@ -246,7 +246,8 @@ class SemanticMemoryTest(unittest.TestCase):
         stats = mcp_server.call_tool(self.con, "index_stats", {})
         self.assertIn("files", stats)
         self.assertIn("symbols with a vector", stats)
-        self.assertEqual(len(mcp_server.TOOLS), 13)
+        # 13 + batch; Phase 5 adds facts_list and topics_list → 16.
+        self.assertEqual(len(mcp_server.TOOLS), 14)
 
     def test_mcp_code_search_without_vectors(self):
         """useEmbed=false searches exact tokens only, like --no-embed in the CLI."""

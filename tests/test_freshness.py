@@ -67,7 +67,8 @@ class FreshnessTest(unittest.TestCase):
         found = search.symbol_by_name(self.con, "target")
         self.assertTrue(found[0]["freshness"]["stale"])
         self.assertEqual("mtime_changed", found[0]["freshness"]["reason"])
-        stale_text = mcp_server.call_tool(self.con, "symbol", {"name": "target"})
+        stale_text = mcp_server.call_tool(
+            self.con, "symbol", {"name": "target", "body": True})
         self.assertIn("[stale: file changed]", stale_text)
         self.assertIn("indexed snapshot; file changed since indexing", stale_text)
 
@@ -109,7 +110,8 @@ class FreshnessTest(unittest.TestCase):
         found = search.symbol_by_name(self.con, "disappearing")
         self.assertTrue(found[0]["freshness"]["stale"])
         self.assertEqual("missing", found[0]["freshness"]["reason"])
-        text = mcp_server.call_tool(self.con, "symbol", {"name": "disappearing"})
+        text = mcp_server.call_tool(
+            self.con, "symbol", {"name": "disappearing", "body": True})
         self.assertIn("[stale: file missing]", text)
         self.assertIn("indexed snapshot; file is missing", text)
 

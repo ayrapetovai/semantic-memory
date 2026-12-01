@@ -326,20 +326,25 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
     return _annotate(con, out)
 
 
-def symbol_by_name(con, name, k=8):
-    """Exact name or qual → symbols; exact matches first."""
+def symbol_by_name(con, name, k=8, path_filter=None):
+    """Exact name or qual → symbols; exact matches first, optionally by path."""
     name = name.strip()
+    prefix = "SELECT id, file, qual, kind, start, end, sig, doc FROM sym WHERE "
+    suffix = " ORDER BY length(qual), file LIMIT ?"
+    path_sql, path_args = "", []
+    if path_filter:
+        pattern, escape = like_contains(path_filter)
+        path_sql = " AND file LIKE ? ESCAPE ?"
+        path_args = [pattern, escape]
     rows = con.execute(
-        "SELECT id, file, qual, kind, start, end, sig, doc FROM sym "
-        "WHERE qual = ? OR name = ? ORDER BY length(qual), file LIMIT ?",
-        (name, name, k)).fetchall()
+        prefix + "(qual = ? OR name = ?)" + path_sql + suffix,
+        (name, name, *path_args, k)).fetchall()
     if not rows:
         pattern, escape = like_prefix(name)
         rows = con.execute(
-            "SELECT id, file, qual, kind, start, end, sig, doc FROM sym "
-            "WHERE qual LIKE ? ESCAPE ? OR name LIKE ? ESCAPE ? "
-            "ORDER BY length(qual), file LIMIT ?",
-            (pattern, escape, pattern, escape, k)).fetchall()
+            prefix + "(qual LIKE ? ESCAPE ? OR name LIKE ? ESCAPE ?)"
+            + path_sql + suffix,
+            (pattern, escape, pattern, escape, *path_args, k)).fetchall()
     return _annotate(con, [
         {"id": r[0], "file": r[1], "qual": r[2], "kind": r[3],
          "start": r[4], "end": r[5], "sig": r[6], "doc": r[7]}

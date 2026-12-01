@@ -66,6 +66,9 @@ ANN_WARN = 50_000
 
 MAX_EMBED_CHARS = 900         # embedding: signature + docstring + start of body
 MAX_BODY_CHARS = 4000         # symbol body returned to the LLM
+# Shared line budget for all symbol bodies in one `symbol` tool call.
+SYMBOL_RESULT_MAX_LINES = int(
+    os.environ.get("SEMANTIC_MEMORY_SYMBOL_RESULT_MAX_LINES", "160"))
 MAX_FILE_BYTES = 220_000
 MAX_EXTENT_LINES = 400
 # A symbol miss may inspect files the index has not seen (or has since changed),

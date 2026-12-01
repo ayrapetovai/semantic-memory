@@ -32,14 +32,35 @@ TOOLS = [
          "minSim": {"type": "number", "description": "Minimum vector similarity for hits "
                    "found by meaning only; exact-token hits are never filtered."},
          "useEmbed": {"type": "boolean", "description": "Search with vectors (default true); "
-                   "false searches exact tokens only, like --no-embed in the CLI."}},
+                   "false searches exact tokens only, like --no-embed in the CLI."},
+         "compact": {"type": "boolean", "description": "One line per hit: file:lines "
+                   "qual [kind] via=...; default false."}},
          "required": ["query"]}},
+    {"name": "batch",
+     "description": "Run up to 8 tool calls in one request under a shared output "
+                    "budget. Each call reports its own errors; batch cannot be nested.",
+     "inputSchema": {"type": "object", "properties": {
+         "calls": {"type": "array", "items": {
+             "type": "object", "properties": {
+                 "name": {"type": "string", "description": "Tool name."},
+                 "arguments": {"type": "object", "description": "Arguments for that tool."}},
+             "required": ["name"]}},
+         "maxResultChars": {"type": "integer",
+                            "description": "Shared output budget, default 20000."}},
+         "required": ["calls"]}},
     {"name": "symbol",
-     "description": "Full body of a symbol by name or qual (Class.method). "
-                    "Read a symbol in full instead of fragments from code_search.",
+     "description": "Symbol by name or qual (Class.method). Header, signature and "
+                    "doc by default; request the body to read it in full.",
      "inputSchema": {"type": "object", "properties": {
          "name": {"type": "string", "description": "Symbol name or Class.method."},
-         "body": {"type": "boolean", "description": "Include the body, defaults to true."}},
+         "body": {"oneOf": [{"type": "boolean"}, {"type": "string", "enum": ["full"]}],
+                  "description": "true or 'full' includes the indexed body; default false."},
+         "maxLines": {"type": "integer",
+                      "description": "Cap body lines here; shares a per-call global budget."},
+         "lines": {"type": "array", "items": {"type": "integer"},
+                   "minItems": 2, "maxItems": 2,
+                   "description": "Absolute file line range [start, end], clamped to the symbol."},
+         "path": {"type": "string", "description": "Filter by path substring (literal)."}},
          "required": ["name"]}},
     {"name": "callers",
      "description": "Who calls the symbol — the list of symbols that use it.",
@@ -151,6 +172,15 @@ def _fmt_symbol(s):
     return "%s\n    %s%s" % (head, sig, ("\n    doc: " + doc) if doc else "")
 
 
+def _fmt_symbol_compact(s):
+    """One line per hit: location, name, kind, provenance and freshness."""
+    head = "%s:%d-%d  %s [%s]" % (
+        s["file"], s["start"], s["end"], s["qual"], s["kind"])
+    if s.get("via"):
+        head += " via=%s" % s["via"]
+    return head + freshness.marker(s.get("freshness"))
+
+
 def _norm_path(path):
     """Path argument → relative form with "/": Windows separators and the absolute root."""
     p = str(path).replace("\\", "/")
@@ -182,15 +212,98 @@ def _fmt_miss(con, name):
     return "\n".join(lines)
 
 
-def call_tool(con, name, args):
-    args = args or {}
-    if args.get("path"):
-        p = _norm_path(args["path"])
+def _symbol_lines(s, body, lo, hi, cache):
+    """Numbered absolute lines [lo, hi], live when fresh, snapshot otherwise.
+
+    A stale file is never read for line ranges: current on-disk text must not be
+    presented as indexed truth. Fresh reads are cached per path within one call.
+    """
+    lo = max(s["start"], min(lo, hi))
+    hi = min(s["end"], max(lo, hi))
+    state = s.get("freshness") or {}
+    fresh = state.get("stale") is False and state.get("indexed") is True
+    file_lines = None
+    if fresh:
+        rel = s.get("file") or ""
+        if rel not in cache:
+            full = config.safe_path(root(), rel)
+            cache[rel] = None
+            if full:
+                try:
+                    with open(full, "r", encoding="utf-8", errors="replace") as f:
+                        cache[rel] = f.read().splitlines()
+                except OSError:
+                    pass
+        file_lines = cache[rel]
+    if file_lines is not None:
+        return ["    %4d | %s" % (n, file_lines[n - 1])
+                for n in range(lo, hi + 1) if 1 <= n <= len(file_lines)], False
+    snapshot = (body or {}).get("body", "").splitlines()
+    start = s["start"]
+    return ["    %4d | %s" % (n, snapshot[n - start])
+            for n in range(lo, hi + 1) if 0 <= n - start < len(snapshot)], True
+
+
+def _symbol_block(con, s, args, budget, cache):
+    """Render a body or line range for one match; return (lines, lines used)."""
+    try:
+        max_lines = int(args["maxLines"]) if args.get("maxLines") else None
+    except (TypeError, ValueError):
+        max_lines = None
+    room = budget if max_lines is None else min(max_lines, budget)
+    lines_arg = args.get("lines")
+    body_arg = args.get("body", False)
+    want_body = body_arg is True or body_arg == "full"
+    if (not want_body and lines_arg is None) or room <= 0:
+        return [], 0
+    body = search.symbol_body(con, s["id"])
+    if not body:
+        return [], 0
+    if isinstance(lines_arg, (list, tuple)) and len(lines_arg) == 2:
+        try:
+            lo, hi = int(lines_arg[0]), int(lines_arg[1])
+        except (TypeError, ValueError):
+            lo, hi = s["start"], s["end"]
+        lo = max(lo, s["start"])
+        hi = min(min(hi, s["end"]), lo + room - 1)
+        numbered, snapshot = _symbol_lines(s, body, lo, hi, cache)
+        out = []
+        if snapshot:
+            note = freshness.snapshot_note(body.get("freshness")) or "indexed snapshot"
+            out.append("    body [snapshot] (%s):" % note)
+        else:
+            out.append("    lines %d-%d:" % (lo, hi))
+        out.extend(numbered)
+        if snapshot:
+            out.append("    Reindex with: index_rebuild(path=%r)" % s["file"])
+        return out, len(numbered)
+    body_lines = body["body"].splitlines()[:room]
+    note = freshness.snapshot_note(body.get("freshness"))
+    label = "    body (%s):" % note if note else "    body:"
+    return [label + "\n" + _numbered("\n".join(body_lines), s["start"])], len(body_lines)
+
+
+def _normalize_args(name, args):
+    """Return (args copy, error): validate any path before a tool runs."""
+    out = dict(args or {})
+    if out.get("path"):
+        p = _norm_path(out["path"])
         # the filter is a LIKE pattern, but it must still name a path inside the
         # root: `..` and absolute paths outside it leak file names from elsewhere
         if config.safe_path(root(), p) is None:
-            return "path escapes the project root: %r" % args["path"]
-        args["path"] = p
+            return out, "path escapes the project root: %r" % out["path"]
+        out["path"] = p
+    return out, None
+
+
+def call_tool(con, name, args):
+    args, error = _normalize_args(name, args)
+    if error:
+        return error
+    return _dispatch(con, name, args)
+
+
+def _dispatch(con, name, args):
     if name == "code_search":
         min_sim = args.get("minSim")
         use_embed = bool(args.get("useEmbed", True))
@@ -209,24 +322,31 @@ def call_tool(con, name, args):
             return ("No symbols match the query above the relevance floor. "
                     "Rephrase it, narrow with `path`, or use `symbol` with an exact "
                     "name." + hint)
+        compact = bool(args.get("compact"))
         parts = ["Symbols found:"]
         for s in hits:
-            parts.append(_fmt_symbol(s))
+            parts.append(_fmt_symbol_compact(s) if compact else _fmt_symbol(s))
         return "\n".join(parts)
 
     if name == "symbol":
-        found = search.symbol_by_name(con, args.get("name", ""))
+        found = search.symbol_by_name(con, args.get("name", ""),
+                                      path_filter=args.get("path"))
         if not found:
             return _fmt_miss(con, args.get("name", ""))
         parts = []
+        budget = config.SYMBOL_RESULT_MAX_LINES
+        cache = {}
+        used_any = False
         for s in found:
             parts.append(_fmt_symbol(s))
-            if args.get("body", True):
-                body = search.symbol_body(con, s["id"])
-                if body:
-                    note = freshness.snapshot_note(body.get("freshness"))
-                    label = "    body (%s):\n" % note if note else "    body:\n"
-                    parts.append(label + _numbered(body["body"], s["start"]))
+            block, used = _symbol_block(con, s, args, budget, cache)
+            parts.extend(block)
+            budget -= used
+            used_any = used_any or bool(used)
+        if used_any and budget <= 0:
+            parts.append("    ... symbol body budget exhausted "
+                         "(SEMANTIC_MEMORY_SYMBOL_RESULT_MAX_LINES=%d)" %
+                         config.SYMBOL_RESULT_MAX_LINES)
         return "\n".join(parts)
 
     if name == "callers":
@@ -360,7 +480,59 @@ def call_tool(con, name, args):
             ", ".join("%s:%d" % (k, v) for k, v in st["languages"].items()),
             "on" if st["embedded"] else "off", st["vector_coverage"], warn)
 
+    if name == "batch":
+        return _batch(con, args)
+
     raise ValueError("unknown tool %r" % name)
+
+
+def _batch(con, args):
+    """Run up to 8 subcalls under one shared output budget."""
+    calls = args.get("calls")
+    if not isinstance(calls, list) or not calls:
+        return "batch: 'calls' must be a non-empty array."
+    if len(calls) > 8:
+        return "batch: at most 8 subcalls (got %d)." % len(calls)
+    cap = max(1, int(args.get("maxResultChars") or 20000))
+    sections, seen, duplicates, used = [], set(), 0, 0
+    for call in calls:
+        if not isinstance(call, dict) or not isinstance(call.get("name"), str):
+            section = "--- invalid call\nerror: each call needs a string 'name'"
+        else:
+            sub_name = call["name"]
+            sub_args = call.get("arguments") or {}
+            if not isinstance(sub_args, dict):
+                sub_args = {}
+            label = "%s %s" % (sub_name, json.dumps(sub_args, sort_keys=True, default=str))
+            if sub_name == "batch":
+                section = "--- %s\nerror: batch cannot be nested" % label
+            else:
+                key = (sub_name, json.dumps(sub_args, sort_keys=True, default=str))
+                if key in seen:
+                    duplicates += 1
+                    continue
+                seen.add(key)
+                norm, error = _normalize_args(sub_name, dict(sub_args))
+                if error:
+                    text = error
+                else:
+                    try:
+                        text = _dispatch(con, sub_name, norm)
+                    except Exception as exc:
+                        text = "error: %s: %s" % (type(exc).__name__, exc)
+                section = "--- %s\n%s" % (label, text)
+        if used + len(section) > cap:
+            sections.append("--- truncated\nerror: output budget exhausted "
+                            "(maxResultChars=%d)" % cap)
+            break
+        used += len(section)
+        sections.append(section)
+    text = "batch (%d result(s)):\n%s" % (len(sections), "\n".join(sections))
+    if duplicates:
+        text += "\nbatch: %d duplicate call(s) omitted." % duplicates
+    if len(text) > cap:
+        text = text[:max(0, cap - len("… [truncated]"))] + "… [truncated]"
+    return text
 
 
 def _numbered(text, start):

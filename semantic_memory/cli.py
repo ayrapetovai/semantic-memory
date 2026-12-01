@@ -39,6 +39,8 @@ def main(argv=None):
     parser.add_argument("--lang", default=None, help="filter by language")
     parser.add_argument("--path", default=None, help="filter by path substring")
     parser.add_argument("--no-embed", action="store_true", help="search without vectors")
+    parser.add_argument("--compact", action="store_true",
+                        help="code: one line per hit, without signature or doc")
     parser.add_argument("--min-sim", type=float, default=None,
                         help="minimum vector similarity for hits found by meaning only "
                              "(facts and code; exact-token hits are never filtered)")
@@ -131,6 +133,9 @@ def main(argv=None):
                   "use `rg --hidden` for the rest")
             return 0
         for s in hits:
+            if args.compact:
+                print(mcp_server._fmt_symbol_compact(s))
+                continue
             sim = " sim=%.2f" % s["sim"] if s.get("sim") is not None else ""
             print("%s:%d-%d  %s [%s]  %.4f via=%s%s%s" %
                   (s["file"], s["start"], s["end"], s["qual"], s["kind"],
