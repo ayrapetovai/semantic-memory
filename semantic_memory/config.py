@@ -47,7 +47,6 @@ MODEL_NAME = os.environ.get(
 
 DEFAULT_TOPIC = "flow"
 TOPIC_SPAN = 1000000          # stable id range for a fact topic
-SYMBOL_ID_BASE = 10_000_000   # code symbol ids start after the fact ids
 MAX_TOPIC_BULLETS = 200       # cap on active bullets; older ones move to ## Archive
 
 # Retrieval quality: a fact found only by vector rank must be at least this similar

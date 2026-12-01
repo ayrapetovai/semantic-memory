@@ -208,11 +208,7 @@ def main(argv=None):
                   % report["topics"])
             return 0
         for f in rows:
-            detail = ""
-            if f["kind"] in ("duplicate", "near-duplicate"):
-                detail = " of #%s:%d" % (f["topic"], f["of"])
-            elif f["kind"] == "stale":
-                detail = " age %d days" % f["age"]
+            detail = facts.finding_detail(f)
             print("%s #%s:%d%s  %s" % (f["kind"], f["topic"], f["num"], detail,
                                        f["text"][:160]))
         print("%d finding(s), %d exact duplicate(s) removed"

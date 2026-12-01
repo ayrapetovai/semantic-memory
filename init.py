@@ -58,14 +58,6 @@ def ensure_venv():
     run([VENV_PY, "-m", "pip", "install", "-r", os.path.join(ROOT, "requirements.txt")])
 
 
-def ensure_model_cache():
-    """Local model cache; if it is missing, fastembed downloads it on the first embedding."""
-    return os.path.isdir(CACHE) and any(
-        d.startswith("models--") for d in os.listdir(CACHE)
-        if os.path.isdir(os.path.join(CACHE, d))
-    )
-
-
 def index_state():
     """Number and size of per-root index files in the resolved index directory."""
     directory = os.path.dirname(config.db_path(code_root()))
@@ -246,7 +238,6 @@ def main(argv=None):
         print(plugin_snippet())
         return 0
     ensure_venv()
-    ensure_model_cache()
     reindex(force="--reindex" in argv)
     if "--plugin" in argv:
         if install_plugin(force="--force" in argv):

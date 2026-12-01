@@ -1,7 +1,7 @@
 r"""Code index: file walk, symbols, calls, references, file summary.
 
-Symbol ids are stable: meta "file:<path>" pins the file number, a symbol gets
-SYMBOL_ID_BASE + file_index * 10000 + position. A file is rebuilt only when its
+Symbol ids are stable: meta "file:<path>" pins the file number, and a symbol gets
+file_index * MAX_SYMBOLS_PER_FILE + position. A file is rebuilt only when its
 sha256 changed; a deleted file is dropped from the index.
 """
 
@@ -16,8 +16,7 @@ MAX_SYMBOLS_PER_FILE = 10000
 
 
 def rel(path, root):
-    p = os.path.relpath(path, root).replace("\\", "/")
-    return p
+    return os.path.relpath(path, root).replace("\\", "/")
 
 
 def _eligible_file(path):
@@ -294,7 +293,7 @@ def live_name_candidates(con, root, name, limit=5):
 
 
 def symbols_without_vectors(con):
-    """Files whose symbols have no vector: the index was built with a wrong offset."""
+    """Files whose symbols have no vector because embeddings were unavailable."""
     return [rp for (rp,) in con.execute(
         "SELECT DISTINCT s.file FROM sym s LEFT JOIN sym_vec v ON v.id = s.id"
         " WHERE v.id IS NULL").fetchall()]
@@ -316,8 +315,6 @@ def index_root(con, root, force=False):
         stale = symbols_without_vectors(con)
         if stale:
             index_paths(con, root, [os.path.join(root, rp) for rp in stale], force=True)
-    # no `vecfix` flag: the rebuild above is unconditional per run, and the coverage
-    # numbers in stats() report the real state instead of a stale one-shot marker
     db.meta_set(con, "embedded", "1" if embed.available() else "0")
     head = _git_head(root)
     if head:

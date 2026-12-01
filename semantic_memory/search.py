@@ -1,7 +1,7 @@
 r"""Search: hybrid FTS5 (exact tokens) + vectors (meaning), merged by rank.
 
 Two areas — facts (memory\*.md) and code symbols — are ranked separately and never
-mixed: the LLM finds the code first, then reads a symbol in full.
+mixed: the LLM finds the code first, then requests only the symbol body it needs.
 """
 
 import difflib
@@ -93,7 +93,7 @@ def _fts_count(con, table, query, limit, where=None, args=None):
 # so a rebuild — including one from another process — drops these entries rather
 # than answering from embeddings that no longer exist.
 _VEC_CACHE = {}
-_VEC_CACHE_CAP = 4              # filter variants kept per database
+_VEC_CACHE_CAP = 4              # filter variants kept in memory
 _VEC_CACHE_FLOATS = 20_000_000  # ~80 MB of float32; larger matrices are not cached
 
 
@@ -108,7 +108,7 @@ def _db_file(con):
 
 
 def _vector_matrix(con, table, where, args):
-    """(vectors, norms, ids) for one filter variant; None when the table is missing."""
+    """(vectors, norms, ids) for one filter variant; None if there is no table or no rows."""
     key = (_db_file(con), table, where, tuple(args or []),
            db.meta_get(con, db.VEC_GEN))
     cached = _VEC_CACHE.get(key)
@@ -183,6 +183,13 @@ def merge(ranks, window=60):
     return sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
 
 
+def _via(rid, fts_ids, vec_ids):
+    """Provenance of a fused hit: both, fts or vec."""
+    if rid in fts_ids:
+        return "both" if rid in vec_ids else "fts"
+    return "vec"
+
+
 def _fact_where(topic, exclude_topics):
     """WHERE fragment over the fact/topic columns (None when nothing is filtered)."""
     clauses, args = [], []
@@ -235,8 +242,7 @@ def search_facts(con, query, k=5, topic=None, use_embed=True, exclude_topics=Non
                           "WHERE id = ?", (rid,)).fetchone()
         if not row:
             continue
-        via = "both" if rid in fts_ids and rid in vec_ids else (
-            "fts" if rid in fts_ids else "vec")
+        via = _via(rid, fts_ids, vec_ids)
         if via == "vec" and not (query_words & set(query_tokens(row[2]))):
             if sims.get(rid, 0.0) < config.MIN_VECTOR_STRONG_SIM:
                 continue
@@ -309,8 +315,7 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
             (rid,)).fetchone()
         if not row:
             continue
-        via = "both" if rid in fts_ids and rid in vec_ids else (
-            "fts" if rid in fts_ids else "vec")
+        via = _via(rid, fts_ids, vec_ids)
         if via == "vec":
             own = set(query_tokens("%s %s %s" % (row[1], row[5] or "", row[6] or "")))
             if not (query_words & own) and sims.get(rid, 0.0) < config.MIN_VECTOR_STRONG_SIM:
@@ -392,11 +397,9 @@ def callers(con, name, k=20):
     """Call sites of a symbol, including module-level calls (owner is None).
 
     `line` is the call site, not the owner's start line. One row per call site:
-    the parser records a module-level call next to the function that contains it,
-    so grouping by file and line keeps the owned row (MAX ignores the NULL).
+    module-level calls have sym_id NULL, so COALESCE falls back to the call's own
+    file and MAX ignores the NULL when an owned row exists.
     """
-    # Module-level calls have sym_id NULL: use the call's own file when there is
-    # no owner symbol to join to.
     rows = con.execute(
         "SELECT COALESCE(s.file, c.file) AS file, MAX(s.qual), MAX(s.kind), c.line "
         "FROM call c LEFT JOIN sym s ON s.id = c.sym_id WHERE c.callee = ? "

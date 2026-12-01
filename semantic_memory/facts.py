@@ -102,11 +102,6 @@ def parse_entries(path):
     return entries
 
 
-def parse_file(path):
-    """Topic file -> [text]; kept for callers that only need the documents."""
-    return [e["text"] for e in parse_entries(path)]
-
-
 def read_entries():
     out = []
     for topic, path in topic_files():
@@ -374,6 +369,15 @@ def lint(con, apply=False, min_sim=None, stale_days=None):
             rebuild_facts(con)
     findings.sort(key=lambda f: (f["topic"], f["num"], f["kind"]))
     return {"findings": findings, "removed": applied, "topics": len(topic_files())}
+
+
+def finding_detail(f):
+    """Extra text for one lint finding, shared by the CLI and MCP server."""
+    if f["kind"] in ("duplicate", "near-duplicate"):
+        return " of #%s:%d" % (f["topic"], f["of"])
+    if f["kind"] == "stale":
+        return " age %d days" % f["age"]
+    return ""
 
 
 def known_topics(con):

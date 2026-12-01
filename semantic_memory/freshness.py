@@ -52,7 +52,7 @@ def file_state(con, root, rel_path):
 
 
 def marker(state):
-    """Compact text marker for a stale result; empty when the file is fresh."""
+    """Compact text marker for a stale result; empty when fresh or unknown."""
     if not state or state.get("stale") is not True:
         return ""
     if state.get("reason") == "missing":

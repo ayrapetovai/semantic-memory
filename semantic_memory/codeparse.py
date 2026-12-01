@@ -16,10 +16,10 @@ KEYWORDS = {
     "if", "elif", "else", "for", "while", "switch", "case", "return", "do",
     "try", "catch", "throw", "new", "typeof", "function", "class", "def",
     "await", "yield", "assert", "delete", "in", "of", "and", "or", "not",
-    "print", "lambda", "match", "with", "return", "void", "struct", "enum",
+    "print", "lambda", "match", "with", "void", "struct", "enum",
     "public", "private", "protected", "static", "abstract", "async", "const",
     "let", "var", "use", "impl", "fn", "func", "type", "interface", "package",
-    "import", "export", "from", "raise", "pass", "continue", "break", "yield",
+    "import", "export", "from", "raise", "pass", "continue", "break",
 }
 
 IDENT_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
@@ -171,14 +171,7 @@ def _parse_python(fp, text):
 
     def collect(node, qual):
         for n in pruned(node):
-            if isinstance(n, ast.Call):
-                callee = _call_name(n.func)
-                if callee:
-                    fp.calls.append((qual, callee, n.lineno))
-            elif isinstance(n, ast.Name):
-                fp.refs.append((n.id, n.lineno))
-            elif isinstance(n, ast.Attribute):
-                fp.refs.append((n.attr, n.lineno))
+            _record_use(fp, n, qual)
 
     def walk(node, prefix):
         for child in ast.iter_child_nodes(node):
@@ -196,14 +189,7 @@ def _parse_python(fp, text):
                 # Outside any function/class: record module-level calls and name
                 # uses. Inside a function both are already recorded by collect().
                 if prefix == "":
-                    if isinstance(child, ast.Call):
-                        callee = _call_name(child.func)
-                        if callee:
-                            fp.calls.append((None, callee, child.lineno))
-                    elif isinstance(child, ast.Name):
-                        fp.refs.append((child.id, child.lineno))
-                    elif isinstance(child, ast.Attribute):
-                        fp.refs.append((child.attr, child.lineno))
+                    _record_use(fp, child, None)
                 walk(child, prefix)
 
     walk(tree, "")
@@ -215,6 +201,18 @@ def _call_name(func):
     if isinstance(func, ast.Attribute):
         return func.attr if func.attr not in KEYWORDS else None
     return None
+
+
+def _record_use(fp, node, qual):
+    """Record a call or name use; qual is None for module-level calls."""
+    if isinstance(node, ast.Call):
+        callee = _call_name(node.func)
+        if callee:
+            fp.calls.append((qual, callee, node.lineno))
+    elif isinstance(node, ast.Name):
+        fp.refs.append((node.id, node.lineno))
+    elif isinstance(node, ast.Attribute):
+        fp.refs.append((node.attr, node.lineno))
 
 
 def _parse_generic(fp):

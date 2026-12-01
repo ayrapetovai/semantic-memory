@@ -1,12 +1,12 @@
 r"""semantic-memory MCP server: stdio, JSON-RPC, no external dependencies.
 
-The harness connects to it as mcpServers/stdio: command — the python from
+The harness connects to it as an MCP stdio server: command — the python from
 semantic-memory\.venv, args — the path to run_mcp.py. The code root is the process
 working directory (the harness session cwd); the index is built lazily on the first
 request and kept in the XDG cache per root (config.index_dir).
 
-Answers are text for an LLM to read: `file:lines` + signature, the symbol body in
-full, not JSON fragments.
+Answers are text for an LLM to read: `file:lines` + signature and doc, with the
+symbol body only on request, not JSON fragments.
 """
 
 import json
@@ -161,8 +161,14 @@ def open_db(scan_code=True):
     return con
 
 
+def _symbol_location(s):
+    """Common `file:lines  qual [kind]` prefix for full and compact output."""
+    return "%s:%d-%d  %s [%s]" % (
+        s["file"], s["start"], s["end"], s["qual"], s["kind"])
+
+
 def _fmt_symbol(s):
-    head = "%s:%d-%d  %s [%s]" % (s["file"], s["start"], s["end"], s["qual"], s["kind"])
+    head = _symbol_location(s)
     if s.get("via"):
         sim = " sim=%.2f" % s["sim"] if s.get("sim") is not None else ""
         head += " via=%s%s" % (s["via"], sim)
@@ -174,8 +180,7 @@ def _fmt_symbol(s):
 
 def _fmt_symbol_compact(s):
     """One line per hit: location, name, kind, provenance and freshness."""
-    head = "%s:%d-%d  %s [%s]" % (
-        s["file"], s["start"], s["end"], s["qual"], s["kind"])
+    head = _symbol_location(s)
     if s.get("via"):
         head += " via=%s" % s["via"]
     return head + freshness.marker(s.get("freshness"))
@@ -212,6 +217,10 @@ def _fmt_miss(con, name):
     return "\n".join(lines)
 
 
+def _number_line(n, text):
+    return "    %4d | %s" % (n, text)
+
+
 def _symbol_lines(s, body, lo, hi, cache):
     """Numbered absolute lines [lo, hi], live when fresh, snapshot otherwise.
 
@@ -236,11 +245,11 @@ def _symbol_lines(s, body, lo, hi, cache):
                     pass
         file_lines = cache[rel]
     if file_lines is not None:
-        return ["    %4d | %s" % (n, file_lines[n - 1])
+        return [_number_line(n, file_lines[n - 1])
                 for n in range(lo, hi + 1) if 1 <= n <= len(file_lines)], False
     snapshot = (body or {}).get("body", "").splitlines()
     start = s["start"]
-    return ["    %4d | %s" % (n, snapshot[n - start])
+    return [_number_line(n, snapshot[n - start])
             for n in range(lo, hi + 1) if 0 <= n - start < len(snapshot)], True
 
 
@@ -283,7 +292,7 @@ def _symbol_block(con, s, args, budget, cache):
     return [label + "\n" + _numbered("\n".join(body_lines), s["start"])], len(body_lines)
 
 
-def _normalize_args(name, args):
+def _normalize_args(args):
     """Return (args copy, error): validate any path before a tool runs."""
     out = dict(args or {})
     if out.get("path"):
@@ -297,7 +306,7 @@ def _normalize_args(name, args):
 
 
 def call_tool(con, name, args):
-    args, error = _normalize_args(name, args)
+    args, error = _normalize_args(args)
     if error:
         return error
     return _dispatch(con, name, args)
@@ -468,8 +477,8 @@ def _dispatch(con, name, args):
         st = search.stats(con)
         warn = ""
         if st["symbols"] > config.ANN_WARN:
-            warn = ("\n  warning: %d symbols; vector search is a brute-force scan "
-                    "(install sqlite-vec or scope the index)" % st["symbols"])
+            warn = ("\n  warning: %d symbols; vector search is a brute-force scan; "
+                    "scope the index or use exact-token search" % st["symbols"])
         if st["vector_symbols"] != st["vector_total"]:
             warn += ("\n  warning: %s of %s symbols have no vector, so they are invisible to "
                      "meaning search; run index_rebuild with embeddings available"
@@ -503,16 +512,17 @@ def _batch(con, args):
             sub_args = call.get("arguments") or {}
             if not isinstance(sub_args, dict):
                 sub_args = {}
-            label = "%s %s" % (sub_name, json.dumps(sub_args, sort_keys=True, default=str))
+            encoded = json.dumps(sub_args, sort_keys=True, default=str)
+            label = "%s %s" % (sub_name, encoded)
             if sub_name == "batch":
                 section = "--- %s\nerror: batch cannot be nested" % label
             else:
-                key = (sub_name, json.dumps(sub_args, sort_keys=True, default=str))
+                key = (sub_name, encoded)
                 if key in seen:
                     duplicates += 1
                     continue
                 seen.add(key)
-                norm, error = _normalize_args(sub_name, dict(sub_args))
+                norm, error = _normalize_args(dict(sub_args))
                 if error:
                     text = error
                 else:

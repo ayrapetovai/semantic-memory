@@ -1,8 +1,8 @@
 r"""SQLite schema: facts (topics), code symbols, calls, references, embeddings.
 
-Fact ids live inside the topic range (config.TOPIC_SPAN), symbol ids start at
-config.SYMBOL_ID_BASE. FTS5 and vectors exist for both kinds, but in separate
-tables, so code search does not interfere with fact search.
+Fact ids live inside the topic range (config.TOPIC_SPAN); symbol ids are assigned
+per file by codeindex.file_base. FTS5 and vectors exist for both kinds, but in
+separate tables, so code search does not interfere with fact search.
 """
 
 import os

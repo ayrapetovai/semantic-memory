@@ -51,29 +51,3 @@ def pack(vec):
 
 def unpack(blob):
     return array.array("f", blob).tolist()
-
-
-def cosine(query, rows):
-    """rows: [(id, blob)] → [(score, id)] ranked by cosine similarity to query."""
-    if not rows:
-        return []
-    try:
-        import numpy as np
-        mat = np.array([unpack(b) for _, b in rows], dtype=np.float32)
-        q = np.asarray(query, dtype=np.float32)
-        norm = np.linalg.norm(mat, axis=1)
-        norm[norm == 0] = 1.0
-        scores = (mat @ q) / (np.linalg.norm(q) or 1.0) / norm
-        order = sorted(zip(scores.tolist(), [r[0] for r in rows]),
-                       key=lambda kv: kv[0], reverse=True)
-        return order
-    except ImportError:
-        qn = sum(c * c for c in query) or 1.0
-        out = []
-        for rid, blob in rows:
-            v = unpack(blob)
-            dot = sum(a * b for a, b in zip(query, v))
-            nn = sum(c * c for c in v) or 1.0
-            out.append((dot / (qn ** 0.5 * nn ** 0.5), rid))
-        out.sort(reverse=True)
-        return out
