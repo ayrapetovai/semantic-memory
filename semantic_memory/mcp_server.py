@@ -271,8 +271,8 @@ def _topic_hint(con, args):
     return "\n".join(lines)
 
 
-def _symbol_lines(s, body, lo, hi, cache):
-    """Numbered absolute lines [lo, hi], live when fresh, snapshot otherwise.
+def _symbol_rows(s, body, lo, hi, cache):
+    """Absolute lines [lo, hi] as (number, text) pairs, live when fresh, snapshot otherwise.
 
     A stale file is never read for line ranges: current on-disk text must not be
     presented as indexed truth. Fresh reads are cached per path within one call.
@@ -295,16 +295,21 @@ def _symbol_lines(s, body, lo, hi, cache):
                     pass
         file_lines = cache[rel]
     if file_lines is not None:
-        return [_number_line(n, file_lines[n - 1])
+        return [(n, file_lines[n - 1])
                 for n in range(lo, hi + 1) if 1 <= n <= len(file_lines)], False
     snapshot = (body or {}).get("body", "").splitlines()
     start = s["start"]
-    return [_number_line(n, snapshot[n - start])
+    return [(n, snapshot[n - start])
             for n in range(lo, hi + 1) if 0 <= n - start < len(snapshot)], True
 
 
 def _symbol_block(con, s, args, budget, cache):
-    """Render a body or line range for one match; return (lines, lines used)."""
+    """Body or line range for one match as data, or None when nothing was asked for.
+
+    `kind` is "range" (a line slice, live when the file is fresh and from the
+    indexed snapshot otherwise) or "body" (the capped body text); `used` is the
+    lines it takes from the per-call budget shared across symbol bodies.
+    """
     try:
         max_lines = int(args["maxLines"]) if args.get("maxLines") else None
     except (TypeError, ValueError):
@@ -314,10 +319,10 @@ def _symbol_block(con, s, args, budget, cache):
     body_arg = args.get("body", False)
     want_body = body_arg is True or body_arg == "full"
     if (not want_body and lines_arg is None) or room <= 0:
-        return [], 0
+        return None
     body = search.symbol_body(con, s["id"])
     if not body:
-        return [], 0
+        return None
     if isinstance(lines_arg, (list, tuple)) and len(lines_arg) == 2:
         try:
             lo, hi = int(lines_arg[0]), int(lines_arg[1])
@@ -325,21 +330,33 @@ def _symbol_block(con, s, args, budget, cache):
             lo, hi = s["start"], s["end"]
         lo = max(lo, s["start"])
         hi = min(min(hi, s["end"]), lo + room - 1)
-        numbered, snapshot = _symbol_lines(s, body, lo, hi, cache)
-        out = []
-        if snapshot:
-            note = freshness.snapshot_note(body.get("freshness")) or "indexed snapshot"
-            out.append("    body [snapshot] (%s):" % note)
-        else:
-            out.append("    lines %d-%d:" % (lo, hi))
-        out.extend(numbered)
-        if snapshot:
-            out.append("    Reindex with: index_rebuild(path=%r)" % s["file"])
-        return out, len(numbered)
+        rows, snapshot = _symbol_rows(s, body, lo, hi, cache)
+        return {"kind": "range", "from": lo, "to": hi, "snapshot": snapshot,
+                "note": freshness.snapshot_note(body.get("freshness"))
+                        if snapshot else None,
+                "reindex": s["file"] if snapshot else None,
+                "lines": [{"n": n, "text": t} for n, t in rows],
+                "used": len(rows)}
     body_lines = body["body"].splitlines()[:room]
-    note = freshness.snapshot_note(body.get("freshness"))
-    label = "    body (%s):" % note if note else "    body:"
-    return [label + "\n" + _numbered("\n".join(body_lines), s["start"])], len(body_lines)
+    return {"kind": "body", "start": s["start"],
+            "note": freshness.snapshot_note(body.get("freshness")),
+            "text": "\n".join(body_lines), "used": len(body_lines)}
+
+
+def _symbol_body_text(block):
+    """One body block rendered from its data: label, numbered lines, reindex hint."""
+    if block["kind"] == "range":
+        if block["snapshot"]:
+            label = "    body [snapshot] (%s):" % (block["note"] or "indexed snapshot")
+        else:
+            label = "    lines %d-%d:" % (block["from"], block["to"])
+        out = [label]
+        out += [_number_line(row["n"], row["text"]) for row in block["lines"]]
+        if block["reindex"]:
+            out.append("    Reindex with: index_rebuild(path=%r)" % block["reindex"])
+        return out
+    label = "    body (%s):" % block["note"] if block["note"] else "    body:"
+    return [label + "\n" + _numbered(block["text"], block["start"])]
 
 
 def _normalize_args(args):
@@ -355,242 +372,328 @@ def _normalize_args(args):
     return out, None
 
 
-def call_tool(con, name, args):
-    args, error = _normalize_args(args)
-    if error:
-        return error
-    return _dispatch(con, name, args)
+class ToolResult:
+    """One tool's answer: structured `data`, and `text` rendered from that data.
+
+    Text is what an LLM reads by default; `format: "json"` renders the same data
+    instead, so the two views of a tool cannot drift apart.
+    """
+
+    def __init__(self, data, text):
+        self.data = data
+        self.text = text
+
+    def render(self, fmt=None):
+        if fmt == "json":
+            return json.dumps(self.data, sort_keys=True, ensure_ascii=False)
+        return self.text
 
 
-def _dispatch(con, name, args):
-    if name == "code_search":
-        min_sim = args.get("minSim")
-        use_embed = bool(args.get("useEmbed", True))
-        hits = search.search_symbols(con, args.get("query", ""),
-                                     int(args.get("k") or 8),
-                                     args.get("lang"), args.get("path"),
-                                     use_embed=use_embed, min_sim=min_sim)
-        if not hits:
-            # without vectors nothing was filtered, so the floor is not the reason
-            hint = (" Among dot-directories only .opencode and .github are indexed: "
-                    "use grep --hidden for the rest.")
-            if not embed.available() or not use_embed:
-                return ("No symbols match the query on exact tokens. Rephrase it, "
-                        "narrow with `path`, or use `symbol` with an exact name."
-                        + hint)
-            return ("No symbols match the query above the relevance floor. "
-                    "Rephrase it, narrow with `path`, or use `symbol` with an exact "
-                    "name." + hint)
-        compact = bool(args.get("compact"))
-        parts = ["Symbols found:"]
-        for s in hits:
-            parts.append(_fmt_symbol_compact(s) if compact else _fmt_symbol(s))
-        return "\n".join(parts)
-
-    if name == "symbol":
-        found = search.symbol_by_name(con, args.get("name", ""),
-                                      path_filter=args.get("path"))
-        if not found:
-            return _fmt_miss(con, args.get("name", ""))
-        parts = []
-        budget = config.SYMBOL_RESULT_MAX_LINES
-        cache = {}
-        used_any = False
-        for s in found:
-            parts.append(_fmt_symbol(s))
-            block, used = _symbol_block(con, s, args, budget, cache)
-            parts.extend(block)
-            budget -= used
-            used_any = used_any or bool(used)
-        if used_any and budget <= 0:
-            parts.append("    ... symbol body budget exhausted "
-                         "(SEMANTIC_MEMORY_SYMBOL_RESULT_MAX_LINES=%d)" %
-                         config.SYMBOL_RESULT_MAX_LINES)
-        return "\n".join(parts)
-
-    if name == "callers":
-        rows = search.callers(con, args.get("name", ""))
-        if not rows:
-            return "Nothing calls %r in the index." % args.get("name")
-        return "Called from:\n" + "\n".join(
-            "  %s:%d  %s [%s]%s" % (
-                r["file"], r["line"], r["qual"] or "(module)",
-                r["kind"] or "module", freshness.marker(r.get("freshness")))
-            for r in rows)
-
-    if name == "callees":
-        rows = search.callees(con, args.get("name", ""))
-        if not rows:
-            return "%r makes no calls." % args.get("name")
-        return "Calls:\n" + "\n".join(
-            "  %s:%d  %s%s" % (
-                r["file"], r["line"], r["callee"],
-                " [%s]" % r["kind"] if r.get("kind") else "")
-            for r in rows)
-
-    if name == "references":
-        rows = search.references(con, args.get("name", ""))
-        if not rows:
-            return "%r is not referenced in indexed files." % args.get("name")
-        return "Used in:\n" + "\n".join(
-            "  %s:%d%s" % (r["file"], r["line"],
-                          freshness.marker(r.get("freshness"))) for r in rows)
-
-    if name == "file_outline":
-        rp = args.get("path", "")
-        rows = con.execute(
-            "SELECT qual, kind, start, end, sig FROM sym WHERE file = ? "
-            "ORDER BY start", (rp,)).fetchall()
-        if not rows:
-            return "File %r is not indexed." % rp
-        state = freshness.file_state(con, root(), rp)
-        return "Outline of %s%s:\n" % (rp, freshness.marker(state)) + "\n".join(
-            "  %d-%d  %s [%s]  %s" % (r[2], r[3], r[0], r[1], (r[4] or "")[:120])
-            for r in rows)
-
-    if name == "file_read":
-        rp = args.get("path", "")
-        full = config.safe_path(root(), rp)
-        if full is None:
-            return "path escapes the project root: %r" % rp
-        if not os.path.isfile(full):
-            return "File %r not found." % rp
-        with open(full, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.read().splitlines()
-        off = max(1, int(args.get("offset") or 1))
-        limit = min(int(args.get("limit") or 120), 200)
-        chunk = lines[off - 1:off - 1 + limit]
-        return "%s (%d lines, showing %d-%d)\n" % (rp, len(lines), off, off + len(chunk) - 1) \
-            + _numbered("\n".join(chunk), off)
-
-    if name == "project_map":
-        rows = search.file_map(con, args.get("path"), int(args.get("limit") or 40))
-        if not rows:
-            return "No files in the index. Call index_rebuild."
-        return "Project files:\n" + "\n".join(
-            "  %s (%s, %d lines) — %s%s" % (
-                r["path"], r["lang"], r["lines"], r["summary"],
-                freshness.marker(r.get("freshness"))) for r in rows)
-
-    if name == "topics_list":
-        counts = facts.topic_counts()
-        names = [t for t in facts.known_topics(con) if counts.get(t)]
-        if not names:
-            return "No memory topics yet. facts_add writes one into memory/<topic>.md."
-        show = bool(args.get("counts", True))
-        return "Topics:\n" + "\n".join(
-            "  %s (%s)" % (t, "%d %s" % (counts[t], "fact" if counts[t] == 1 else "facts"))
-            if show else t for t in names)
-
-    if name == "facts_list":
-        include = bool(args.get("includeArchive"))
-        view = facts.list_facts(topics=args.get("topics"),
-                                limit=int(args.get("limit") or 50),
-                                include_archive=include)
-        if not view["rows"]:
-            requested = args.get("topics")
-            head = ("No active facts in %s." % ", ".join(map(str, requested))
-                    if requested else "No facts yet.")
-            return head + "\n" + _topic_hint(con, args)
-        lines = ["Facts:"]
-        for r in view["rows"]:
-            tag = (" [archived]" if r["archived"]
-                   else " [superseded %s]" % r["superseded"] if r["superseded"] else "")
-            lines.append("  %s%s  %s%s" % (
-                facts.fact_ref(r), tag, r["text"],
-                (" (%s)" % r["added"]) if r.get("added") else ""))
-        if view["truncated"]:
-            lines.append("... %d more; raise limit." % view["truncated"])
-        if view["hidden"] and not include:
-            lines.append("%d archived/superseded bullet(s) are history and not "
-                         "searchable; facts_list(includeArchive: true) shows them."
-                         % view["hidden"])
-        return "\n".join(lines)
-
-    if name == "facts_search":
-        hits = search.search_facts(con, args.get("query", ""),
-                                   int(args.get("k") or 5), args.get("topic"),
-                                   use_embed=bool(args.get("useEmbed", True)),
-                                   exclude_topics=args.get("excludeTopics"),
-                                   min_sim=args.get("minSim"))
-        if not hits:
-            return "No facts match the query.\n" + _topic_hint(con, args)
-        return "Facts:\n" + "\n".join(
-            "  #%s:%d (score %.4f, %s) %s%s" % (
-                h["topic"], h["num"], h["score"], h["via"], h["text"],
-                (" (%s)" % h["added"]) if h.get("added") else "")
-            for h in hits)
-
-    if name == "facts_add":
-        result = facts.add_fact(con, args.get("text", ""), args.get("topic"),
-                                force=bool(args.get("force")))
-        n, changed = facts.rebuild_facts(con)
-        if not result["added"]:
-            return "Skipped: duplicates #%s:%d (%s); %d documents." % (
-                result["topic"], result["duplicate_of"], result["matched"], n)
-        return "Fact written to topic %s; %d documents, %d rebuilt." % (
-            result["topic"], n, len(changed))
-
-    if name == "memory_lint":
-        report = facts.lint(con, apply=bool(args.get("apply")),
-                            min_sim=args.get("minSim"),
-                            stale_days=args.get("staleDays"))
-        rows = report["findings"]
-        if not rows:
-            return "Memory is clean: %d topics, no duplicates or stale facts." % (
-                report["topics"])
-        lines = ["Memory lint: %d finding(s), %d exact duplicate(s) removed."
-                 % (len(rows), report["removed"])]
-        for f in rows:
-            lines.append("  %s: #%s:%d%s — %s" % (
-                f["kind"], f["topic"], f["num"], facts.finding_detail(f), f["text"][:160]))
-        return "\n".join(lines)
-
-    if name == "index_rebuild":
-        sub = args.get("path")
-        try:
-            paths = codeindex.index_targets(root(), sub)
-        except ValueError as exc:
-            return str(exc)
-        force = bool(args.get("force"))
-        files, symbols, changed = codeindex.index_paths(
-            con, root(), paths, force=force, advance_parser_gen=not sub)
-        return "Index: %d files, %d symbols, %d rebuilt (%s)." % (
-            files, symbols, len(changed), ", ".join(changed[:12]) or "no changes")
-
-    if name == "index_stats":
-        st = search.stats(con)
-        warn = ""
-        if st["symbols"] > config.ANN_WARN:
-            warn = ("\n  warning: %d symbols; vector search is a brute-force scan; "
-                    "scope the index or use exact-token search" % st["symbols"])
-        if st["vector_symbols"] != st["vector_total"]:
-            warn += ("\n  warning: %s of %s symbols have no vector, so they are invisible to "
-                     "meaning search; run index_rebuild with embeddings available"
-                     % (st["vector_symbols"], st["vector_total"]))
-        return "semantic-memory index\n  root: %s\n  files: %d\n  symbols: %d\n" \
-               "  calls: %d\n  languages: %s\n  embeddings: %s · %s symbols with a vector%s" % (
-            st["root"], st["files"], st["symbols"], st["calls"],
-            ", ".join("%s:%d" % (k, v) for k, v in st["languages"].items()),
-            "on" if st["embedded"] else "off", st["vector_coverage"], warn)
-
-    if name == "batch":
-        return _batch(con, args)
-
-    raise ValueError("unknown tool %r" % name)
+def _h_code_search(con, args):
+    query = args.get("query", "")
+    min_sim = args.get("minSim")
+    use_embed = bool(args.get("useEmbed", True))
+    hits = search.search_symbols(con, query, int(args.get("k") or 8),
+                                 args.get("lang"), args.get("path"),
+                                 use_embed=use_embed, min_sim=min_sim)
+    if not hits:
+        # without vectors nothing was filtered, so the floor is not the reason
+        hint = (" Among dot-directories only .opencode and .github are indexed: "
+                "use grep --hidden for the rest.")
+        if not embed.available() or not use_embed:
+            msg = ("No symbols match the query on exact tokens. Rephrase it, "
+                   "narrow with `path`, or use `symbol` with an exact name."
+                   + hint)
+        else:
+            msg = ("No symbols match the query above the relevance floor. "
+                   "Rephrase it, narrow with `path`, or use `symbol` with an exact "
+                   "name." + hint)
+        return ToolResult({"query": query, "hits": [], "message": msg}, msg)
+    compact = bool(args.get("compact"))
+    parts = ["Symbols found:"]
+    for s in hits:
+        parts.append(_fmt_symbol_compact(s) if compact else _fmt_symbol(s))
+    return ToolResult({"query": query, "hits": hits}, "\n".join(parts))
 
 
-def _batch(con, args):
-    """Run up to 8 subcalls under one shared output budget."""
+def _h_symbol(con, args):
+    name = args.get("name", "")
+    found = search.symbol_by_name(con, name, path_filter=args.get("path"))
+    if not found:
+        miss = _fmt_miss(con, name)
+        return ToolResult({"name": name, "symbols": [], "message": miss}, miss)
+    parts = []
+    symbols = []
+    budget = config.SYMBOL_RESULT_MAX_LINES
+    cache = {}
+    used_any = False
+    for s in found:
+        parts.append(_fmt_symbol(s))
+        entry = dict(s)
+        block = _symbol_block(con, s, args, budget, cache)
+        if block:
+            entry["body"] = block
+            parts.extend(_symbol_body_text(block))
+            budget -= block["used"]
+            used_any = used_any or bool(block["used"])
+        symbols.append(entry)
+    exhausted = used_any and budget <= 0
+    if exhausted:
+        parts.append("    ... symbol body budget exhausted "
+                     "(SEMANTIC_MEMORY_SYMBOL_RESULT_MAX_LINES=%d)" %
+                     config.SYMBOL_RESULT_MAX_LINES)
+    return ToolResult({"name": name, "symbols": symbols,
+                       "budgetExhausted": exhausted},
+                      "\n".join(parts))
+
+
+def _h_callers(con, args):
+    rows = search.callers(con, args.get("name", ""))
+    if not rows:
+        msg = "Nothing calls %r in the index." % args.get("name")
+        return ToolResult({"name": args.get("name", ""), "rows": [],
+                           "message": msg}, msg)
+    return ToolResult({"name": args.get("name", ""), "rows": rows},
+                      "Called from:\n" + "\n".join(
+                          "  %s:%d  %s [%s]%s" % (
+                              r["file"], r["line"], r["qual"] or "(module)",
+                              r["kind"] or "module",
+                              freshness.marker(r.get("freshness")))
+                          for r in rows))
+
+
+def _h_callees(con, args):
+    rows = search.callees(con, args.get("name", ""))
+    if not rows:
+        msg = "%r makes no calls." % args.get("name")
+        return ToolResult({"name": args.get("name", ""), "rows": [],
+                           "message": msg}, msg)
+    return ToolResult({"name": args.get("name", ""), "rows": rows},
+                      "Calls:\n" + "\n".join(
+                          "  %s:%d  %s%s" % (
+                              r["file"], r["line"], r["callee"],
+                              " [%s]" % r["kind"] if r.get("kind") else "")
+                          for r in rows))
+
+
+def _h_references(con, args):
+    rows = search.references(con, args.get("name", ""))
+    if not rows:
+        msg = "%r is not referenced in indexed files." % args.get("name")
+        return ToolResult({"name": args.get("name", ""), "rows": [],
+                           "message": msg}, msg)
+    return ToolResult({"name": args.get("name", ""), "rows": rows},
+                      "Used in:\n" + "\n".join(
+                          "  %s:%d%s" % (r["file"], r["line"],
+                                         freshness.marker(r.get("freshness")))
+                          for r in rows))
+
+
+def _h_file_outline(con, args):
+    rp = args.get("path", "")
+    rows = con.execute(
+        "SELECT qual, kind, start, end, sig FROM sym WHERE file = ? "
+        "ORDER BY start", (rp,)).fetchall()
+    if not rows:
+        msg = "File %r is not indexed." % rp
+        return ToolResult({"path": rp, "symbols": [], "message": msg}, msg)
+    state = freshness.file_state(con, root(), rp)
+    symbols = [{"qual": qual, "kind": kind, "start": start, "end": end, "sig": sig}
+               for qual, kind, start, end, sig in rows]
+    return ToolResult({"path": rp, "freshness": state, "symbols": symbols},
+                      "Outline of %s%s:\n" % (rp, freshness.marker(state)) + "\n".join(
+                          "  %d-%d  %s [%s]  %s" % (
+                              start, end, qual, kind, (sig or "")[:120])
+                          for qual, kind, start, end, sig in rows))
+
+
+def _h_file_read(con, args):
+    rp = args.get("path", "")
+    full = config.safe_path(root(), rp)
+    if full is None:
+        msg = "path escapes the project root: %r" % rp
+        return ToolResult({"path": rp, "message": msg}, msg)
+    if not os.path.isfile(full):
+        msg = "File %r not found." % rp
+        return ToolResult({"path": rp, "message": msg}, msg)
+    with open(full, "r", encoding="utf-8", errors="replace") as f:
+        lines = f.read().splitlines()
+    off = max(1, int(args.get("offset") or 1))
+    limit = min(int(args.get("limit") or 120), 200)
+    chunk = lines[off - 1:off - 1 + limit]
+    return ToolResult({"path": rp, "total": len(lines), "from": off,
+                       "to": off + len(chunk) - 1,
+                       "lines": [{"n": off + i, "text": t}
+                                 for i, t in enumerate(chunk)]},
+                      "%s (%d lines, showing %d-%d)\n" % (
+                          rp, len(lines), off, off + len(chunk) - 1)
+                      + _numbered("\n".join(chunk), off))
+
+
+def _h_project_map(con, args):
+    rows = search.file_map(con, args.get("path"), int(args.get("limit") or 40))
+    if not rows:
+        msg = "No files in the index. Call index_rebuild."
+        return ToolResult({"files": [], "message": msg}, msg)
+    return ToolResult({"files": rows},
+                      "Project files:\n" + "\n".join(
+                          "  %s (%s, %d lines) — %s%s" % (
+                              r["path"], r["lang"], r["lines"], r["summary"],
+                              freshness.marker(r.get("freshness"))) for r in rows))
+
+
+def _h_topics_list(con, args):
+    counts = facts.topic_counts()
+    names = [t for t in facts.known_topics(con) if counts.get(t)]
+    if not names:
+        msg = "No memory topics yet. facts_add writes one into memory/<topic>.md."
+        return ToolResult({"topics": [], "counts": {}, "message": msg}, msg)
+    show = bool(args.get("counts", True))
+    return ToolResult({"topics": [{"topic": t, "facts": counts[t]} for t in names]},
+                      "Topics:\n" + "\n".join(
+                          "  %s (%s)" % (t, "%d %s" % (counts[t],
+                                                    "fact" if counts[t] == 1 else "facts"))
+                      if show else t for t in names))
+
+
+def _facts_list_text(view, include):
+    """The facts listing rendered from facts.list_facts() data."""
+    lines = ["Facts:"]
+    for r in view["rows"]:
+        tag = (" [archived]" if r["archived"]
+               else " [superseded %s]" % r["superseded"] if r["superseded"] else "")
+        lines.append("  %s%s  %s%s" % (
+            facts.fact_ref(r), tag, r["text"],
+            (" (%s)" % r["added"]) if r.get("added") else ""))
+    if view["truncated"]:
+        lines.append("... %d more; raise limit." % view["truncated"])
+    if view["hidden"] and not include:
+        lines.append("%d archived/superseded bullet(s) are history and not "
+                     "searchable; facts_list(includeArchive: true) shows them."
+                     % view["hidden"])
+    return "\n".join(lines)
+
+
+def _h_facts_list(con, args):
+    include = bool(args.get("includeArchive"))
+    view = facts.list_facts(topics=args.get("topics"),
+                            limit=int(args.get("limit") or 50),
+                            include_archive=include)
+    if not view["rows"]:
+        requested = args.get("topics")
+        head = ("No active facts in %s." % ", ".join(map(str, requested))
+                if requested else "No facts yet.")
+        msg = head + "\n" + _topic_hint(con, args)
+        return ToolResult(dict(view, message=msg), msg)
+    return ToolResult(view, _facts_list_text(view, include))
+
+
+def _h_facts_search(con, args):
+    query = args.get("query", "")
+    hits = search.search_facts(con, query, int(args.get("k") or 5), args.get("topic"),
+                               use_embed=bool(args.get("useEmbed", True)),
+                               exclude_topics=args.get("excludeTopics"),
+                               min_sim=args.get("minSim"))
+    if not hits:
+        msg = "No facts match the query.\n" + _topic_hint(con, args)
+        return ToolResult({"query": query, "hits": [], "message": msg}, msg)
+    return ToolResult({"query": query, "hits": hits},
+                      "Facts:\n" + "\n".join(
+                          "  #%s:%d (score %.4f, %s) %s%s" % (
+                              h["topic"], h["num"], h["score"], h["via"], h["text"],
+                              (" (%s)" % h["added"]) if h.get("added") else "")
+                          for h in hits))
+
+
+def _h_facts_add(con, args):
+    result = facts.add_fact(con, args.get("text", ""), args.get("topic"),
+                            force=bool(args.get("force")))
+    n, changed = facts.rebuild_facts(con)
+    data = dict(result, documents=n, rebuilt=changed)
+    if not result["added"]:
+        msg = "Skipped: duplicates #%s:%d (%s); %d documents." % (
+            result["topic"], result["duplicate_of"], result["matched"], n)
+        return ToolResult(data, msg)
+    msg = "Fact written to topic %s; %d documents, %d rebuilt." % (
+        result["topic"], n, len(changed))
+    return ToolResult(data, msg)
+
+
+def _h_memory_lint(con, args):
+    report = facts.lint(con, apply=bool(args.get("apply")),
+                        min_sim=args.get("minSim"),
+                        stale_days=args.get("staleDays"))
+    rows = report["findings"]
+    if not rows:
+        msg = "Memory is clean: %d topics, no duplicates or stale facts." % (
+            report["topics"])
+        return ToolResult(dict(report, message=msg), msg)
+    lines = ["Memory lint: %d finding(s), %d exact duplicate(s) removed."
+             % (len(rows), report["removed"])]
+    for f in rows:
+        lines.append("  %s: #%s:%d%s — %s" % (
+            f["kind"], f["topic"], f["num"], facts.finding_detail(f), f["text"][:160]))
+    return ToolResult(report, "\n".join(lines))
+
+
+def _h_index_rebuild(con, args):
+    sub = args.get("path")
+    try:
+        paths = codeindex.index_targets(root(), sub)
+    except ValueError as exc:
+        msg = str(exc)
+        return ToolResult({"path": sub, "message": msg}, msg)
+    force = bool(args.get("force"))
+    files, symbols, changed = codeindex.index_paths(
+        con, root(), paths, force=force, advance_parser_gen=not sub)
+    return ToolResult({"path": sub, "files": files, "symbols": symbols,
+                       "changed": changed},
+                      "Index: %d files, %d symbols, %d rebuilt (%s)." % (
+                          files, symbols, len(changed),
+                          ", ".join(changed[:12]) or "no changes"))
+
+
+def _h_index_stats(con, args):
+    st = search.stats(con)
+    warnings = []
+    if st["symbols"] > config.ANN_WARN:
+        warnings.append("warning: %d symbols; vector search is a brute-force scan; "
+                        "scope the index or use exact-token search" % st["symbols"])
+    if st["vector_symbols"] != st["vector_total"]:
+        warnings.append("warning: %s of %s symbols have no vector, so they are "
+                        "invisible to meaning search; run index_rebuild with "
+                        "embeddings available"
+                        % (st["vector_symbols"], st["vector_total"]))
+    return ToolResult(dict(st, warnings=warnings),
+                      "semantic-memory index\n  root: %s\n  files: %d\n  symbols: %d\n"
+                      "  calls: %d\n  languages: %s\n  embeddings: %s · %s symbols "
+                      "with a vector%s" % (
+                          st["root"], st["files"], st["symbols"], st["calls"],
+                          ", ".join("%s:%d" % (k, v) for k, v in st["languages"].items()),
+                          "on" if st["embedded"] else "off", st["vector_coverage"],
+                          "".join("\n  " + w for w in warnings)))
+
+
+def _h_batch(con, args):
+    """Run up to 8 subcalls under one shared output budget.
+
+    Each entry carries the subcall's own `data` (JSON) or `error`; the batch text
+    is assembled from the subcall texts, exactly as a single call would render.
+    """
     calls = args.get("calls")
     if not isinstance(calls, list) or not calls:
-        return "batch: 'calls' must be a non-empty array."
+        msg = "batch: 'calls' must be a non-empty array."
+        return ToolResult({"calls": [], "message": msg}, msg)
     if len(calls) > 8:
-        return "batch: at most 8 subcalls (got %d)." % len(calls)
+        msg = "batch: at most 8 subcalls (got %d)." % len(calls)
+        return ToolResult({"calls": [], "message": msg}, msg)
     cap = max(1, int(args.get("maxResultChars") or 20000))
-    sections, seen, duplicates, used = [], set(), 0, 0
+    entries, sections, seen, duplicates, used = [], [], set(), 0, 0
+    truncated = False
     for call in calls:
         if not isinstance(call, dict) or not isinstance(call.get("name"), str):
+            entry = {"name": None, "arguments": {},
+                     "error": "each call needs a string 'name'"}
             section = "--- invalid call\nerror: each call needs a string 'name'"
         else:
             sub_name = call["name"]
@@ -600,34 +703,82 @@ def _batch(con, args):
             encoded = json.dumps(sub_args, sort_keys=True, default=str)
             label = "%s %s" % (sub_name, encoded)
             if sub_name == "batch":
-                section = "--- %s\nerror: batch cannot be nested" % label
+                entry = {"name": sub_name, "arguments": sub_args,
+                         "error": "batch cannot be nested"}
+                text = "error: batch cannot be nested"
             else:
                 key = (sub_name, encoded)
                 if key in seen:
                     duplicates += 1
                     continue
                 seen.add(key)
+                entry = {"name": sub_name, "arguments": sub_args}
                 norm, error = _normalize_args(dict(sub_args))
                 if error:
+                    entry["error"] = error
                     text = error
                 else:
                     try:
-                        text = _dispatch(con, sub_name, norm)
+                        result = _dispatch(con, sub_name, norm)
                     except Exception as exc:
-                        text = "error: %s: %s" % (type(exc).__name__, exc)
-                section = "--- %s\n%s" % (label, text)
+                        entry["error"] = "%s: %s" % (type(exc).__name__, exc)
+                        text = "error: %s" % entry["error"]
+                    else:
+                        entry["data"] = result.data
+                        text = result.text
+            section = "--- %s\n%s" % (label, text)
         if used + len(section) > cap:
+            truncated = True
+            entries.append({"error": "output budget exhausted "
+                            "(maxResultChars=%d)" % cap})
             sections.append("--- truncated\nerror: output budget exhausted "
                             "(maxResultChars=%d)" % cap)
             break
         used += len(section)
+        entries.append(entry)
         sections.append(section)
     text = "batch (%d result(s)):\n%s" % (len(sections), "\n".join(sections))
     if duplicates:
         text += "\nbatch: %d duplicate call(s) omitted." % duplicates
     if len(text) > cap:
         text = text[:max(0, cap - len("… [truncated]"))] + "… [truncated]"
-    return text
+    return ToolResult({"calls": entries, "budget": cap, "truncated": truncated},
+                      text)
+
+
+HANDLERS = {
+    "code_search": _h_code_search,
+    "symbol": _h_symbol,
+    "callers": _h_callers,
+    "callees": _h_callees,
+    "references": _h_references,
+    "file_outline": _h_file_outline,
+    "file_read": _h_file_read,
+    "project_map": _h_project_map,
+    "topics_list": _h_topics_list,
+    "facts_list": _h_facts_list,
+    "facts_search": _h_facts_search,
+    "facts_add": _h_facts_add,
+    "memory_lint": _h_memory_lint,
+    "index_rebuild": _h_index_rebuild,
+    "index_stats": _h_index_stats,
+    "batch": _h_batch,
+}
+
+
+def call_tool(con, name, args):
+    args, error = _normalize_args(args)
+    if error:
+        return error
+    return _dispatch(con, name, args).text
+
+
+def _dispatch(con, name, args):
+    """Tool name → handler. The registry is the dispatch table; unknown names raise."""
+    handler = HANDLERS.get(name)
+    if handler is None:
+        raise ValueError("unknown tool %r" % name)
+    return handler(con, args)
 
 
 def _numbered(text, start):
