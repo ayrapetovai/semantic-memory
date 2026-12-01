@@ -402,20 +402,66 @@ def callers(con, name, k=20):
     """
     rows = con.execute(
         "SELECT COALESCE(s.file, c.file) AS file, MAX(s.qual), MAX(s.kind), c.line "
-        "FROM call c LEFT JOIN sym s ON s.id = c.sym_id WHERE c.callee = ? "
+        "FROM call c LEFT JOIN sym s ON s.id = c.sym_id "
+        "WHERE (c.callee = ? OR c.callee_qual = ?) "
         "GROUP BY COALESCE(s.file, c.file), c.line "
         "ORDER BY COALESCE(s.file, c.file), c.line LIMIT ?",
-        (name, k)).fetchall()
+        (name, name, k)).fetchall()
     return _annotate(con, [
         {"file": r[0], "qual": r[1], "kind": r[2], "line": r[3]}
         for r in rows])
 
 
+def _sym_by(con, column, target, call_file):
+    """Definition for a qualified alias or a bare name, preferring the call's file."""
+    row = con.execute(
+        "SELECT file, start, kind FROM sym WHERE %s = ? "
+        "ORDER BY CASE WHEN file = ? THEN 0 ELSE 1 END, length(qual), id LIMIT 1"
+        % column,
+        (target, call_file)).fetchone()
+    return row
+
+
+def _callee_target(con, callee, callee_qual, call_file, call_line, call_kind):
+    """Best-effort definition location for a call target.
+
+    A qualified alias (`Store.load`) matches a symbol's qual. A bare callee also
+    matches a symbol's name, so a method reached through a receiver variable
+    (`store.load(...)`) still points at `Store.load` rather than the call site.
+    Unresolved externals keep the call site, which is where the LLM should look.
+    """
+    candidates = [t for t in (callee_qual, callee) if t]
+    for target in dict.fromkeys(candidates):
+        row = _sym_by(con, "qual", target, call_file)
+        if row:
+            return row[0], row[1], row[2] or call_kind
+        if target == callee:
+            row = _sym_by(con, "name", target, call_file)
+            if row:
+                return row[0], row[1], row[2] or call_kind
+    return call_file, call_line, call_kind
+
+
 def callees(con, qual, k=30):
+    """Call targets of a symbol with their best-known definition location."""
     rows = con.execute(
-        "SELECT DISTINCT c.callee FROM call c JOIN sym s ON s.id = c.sym_id "
-        "WHERE s.qual = ? LIMIT ?", (qual, k)).fetchall()
-    return [r[0] for r in rows]
+        "SELECT c.callee, c.callee_qual, c.file, c.line, c.kind "
+        "FROM call c JOIN sym s ON s.id = c.sym_id WHERE s.qual = ? "
+        "ORDER BY c.file, c.line, c.callee", (qual,)).fetchall()
+    out = []
+    seen = set()
+    for callee, callee_qual, call_file, call_line, call_kind in rows:
+        file, line, kind = _callee_target(
+            con, callee, callee_qual, call_file, call_line, call_kind)
+        key = (callee, file, line, kind)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"callee": callee, "file": file, "line": line,
+                    "kind": kind})
+        if len(out) >= k:
+            break
+    return out
 
 
 def references(con, name, k=25):

@@ -13,6 +13,8 @@ import subprocess
 from . import codeparse, config, db, embed
 
 MAX_SYMBOLS_PER_FILE = 10000
+PARSER_GEN = "2"
+PARSER_GEN_KEY = "parser_gen"
 
 
 def rel(path, root):
@@ -70,6 +72,20 @@ def _now_iso():
         timespec="seconds").replace("+00:00", "Z")
 
 
+def _parser_stale(con):
+    """Whether files were parsed by an older call-extraction generation."""
+    stored = db.meta_get(con, PARSER_GEN_KEY)
+    if stored is None:
+        # A database created before the generation stamp is stale only once it
+        # actually has files; an empty database is simply new.
+        return con.execute("SELECT 1 FROM file LIMIT 1").fetchone() is not None
+    return stored != PARSER_GEN
+
+
+def _mark_parser_gen(con):
+    db.meta_set(con, PARSER_GEN_KEY, PARSER_GEN)
+
+
 def _git_head(root):
     """HEAD of the indexed tree, or None outside a git repository."""
     try:
@@ -110,7 +126,8 @@ def reset_code(con):
     con.execute("DELETE FROM sym")
     con.execute("DELETE FROM file")
     con.execute("DELETE FROM meta WHERE k LIKE 'file:%' OR k LIKE 'hash:%'"
-                " OR k IN ('index_head', 'index_head_time')")
+                " OR k IN ('index_head', 'index_head_time', ?)",
+                (PARSER_GEN_KEY,))
     db.bump_vecgen(con)
     con.commit()
 
@@ -155,10 +172,20 @@ def fts_text(sym):
     return "%s %s\n%s\n%s %s" % (sym.qual, sym.sig, sym.body, sym.doc, tokens)
 
 
-def index_paths(con, root, paths, force=False):
-    """Index the given files, skipping unchanged ones. Returns (files, symbols, changed)."""
+def index_paths(con, root, paths, force=False, advance_parser_gen=False):
+    """Index the given files, skipping unchanged ones. Returns (files, symbols, changed).
+
+    A parser-generation mismatch forces a reparse even when a file's hash is
+    unchanged. Only a full-root caller should advance the stored generation;
+    a partial reindex leaves the old stamp in place so other files are still
+    reparsed on their next visit.
+    """
     root = os.path.abspath(root)
     db.meta_set(con, "root", root)
+    stored_gen = db.meta_get(con, PARSER_GEN_KEY)
+    stale = _parser_stale(con)
+    force = force or stale
+    mark_gen = advance_parser_gen or (stored_gen is None and not stale)
     parsed = []
     for full in paths:
         rp = rel(full, root)
@@ -182,6 +209,8 @@ def index_paths(con, root, paths, force=False):
         parsed.append((rp, fp, digest, len(text.encode("utf-8")),
                        st.st_mtime_ns))
     if not parsed:
+        if mark_gen:
+            _mark_parser_gen(con)
         con.commit()
         return 0, 0, []
 
@@ -215,16 +244,22 @@ def index_paths(con, root, paths, force=False):
                 con.execute("INSERT INTO sym_vec (id, emb) VALUES (?, ?)",
                             (rid, embed.pack(vectors[start + i])))
             symbols += 1
-            for qual, callee, line in fp.calls:
-                if qual == sym.qual:
-                    con.execute("INSERT INTO call (sym_id, callee, file, line)"
-                                " VALUES (?, ?, ?, ?)", (rid, callee, rp, line))
+            for call in fp.calls:
+                if call.qual == sym.qual:
+                    con.execute(
+                        "INSERT INTO call (sym_id, callee, callee_qual, kind, file, line)"
+                        " VALUES (?, ?, ?, ?, ?, ?)",
+                        (rid, call.callee, call.callee_qual, call.kind, rp,
+                         call.line))
         # Calls at module level have no owner symbol; keep them with sym_id NULL
         # so `callers` can report them as `(module)`.
-        for qual, callee, line in fp.calls:
-            if qual is None:
-                con.execute("INSERT INTO call (sym_id, callee, file, line)"
-                            " VALUES (?, ?, ?, ?)", (None, callee, rp, line))
+        for call in fp.calls:
+            if call.qual is None:
+                con.execute(
+                    "INSERT INTO call (sym_id, callee, callee_qual, kind, file, line)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (None, call.callee, call.callee_qual, call.kind, rp,
+                     call.line))
         seen = set()
         # All identifier references: a ref in an unchanged file must still be
         # found after the definition appears in another file.
@@ -240,6 +275,8 @@ def index_paths(con, root, paths, force=False):
              ", ".join(fp.imports[:20]), mtime_ns, indexed_at),
         )
         files += 1
+    if mark_gen:
+        _mark_parser_gen(con)
     db.bump_vecgen(con)
     con.commit()
     return files, symbols, [rp for rp, _, _, _, _ in parsed]
@@ -302,7 +339,8 @@ def symbols_without_vectors(con):
 def index_root(con, root, force=False):
     """Full walk of the root; embeddings are recomputed only for files that changed."""
     paths = iter_code(root)
-    files, symbols, changed = index_paths(con, root, paths, force=force)
+    files, symbols, changed = index_paths(
+        con, root, paths, force=force, advance_parser_gen=True)
     stored = {p for (p,) in con.execute("SELECT path FROM file").fetchall()}
     removed = sorted(stored - {rel(p, root) for p in paths})
     for rp in removed:

@@ -68,7 +68,7 @@ TOOLS = [
          "name": {"type": "string", "description": "Name of the called symbol."}},
          "required": ["name"]}},
     {"name": "callees",
-     "description": "What the symbol calls — the names of calls inside its body.",
+     "description": "What the symbol calls — call targets with file:line and kind.",
      "inputSchema": {"type": "object", "properties": {
          "name": {"type": "string", "description": "Symbol name."}},
          "required": ["name"]}},
@@ -369,10 +369,14 @@ def _dispatch(con, name, args):
             for r in rows)
 
     if name == "callees":
-        names = search.callees(con, args.get("name", ""))
-        if not names:
+        rows = search.callees(con, args.get("name", ""))
+        if not rows:
             return "%r makes no calls." % args.get("name")
-        return "Calls: " + ", ".join(names)
+        return "Calls:\n" + "\n".join(
+            "  %s:%d  %s%s" % (
+                r["file"], r["line"], r["callee"],
+                " [%s]" % r["kind"] if r.get("kind") else "")
+            for r in rows)
 
     if name == "references":
         rows = search.references(con, args.get("name", ""))
@@ -469,7 +473,8 @@ def _dispatch(con, name, args):
         except ValueError as exc:
             return str(exc)
         force = bool(args.get("force"))
-        files, symbols, changed = codeindex.index_paths(con, root(), paths, force=force)
+        files, symbols, changed = codeindex.index_paths(
+            con, root(), paths, force=force, advance_parser_gen=not sub)
         return "Index: %d files, %d symbols, %d rebuilt (%s)." % (
             files, symbols, len(changed), ", ".join(changed[:12]) or "no changes")
 

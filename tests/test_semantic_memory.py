@@ -191,8 +191,17 @@ class SemanticMemoryTest(unittest.TestCase):
     def test_callers_and_refs(self):
         callers = search.callers(self.con, "build_index")
         self.assertEqual([c["qual"] for c in callers], ["search"])
-        self.assertIn("callees", ["callees"])
-        self.assertIn("build_index", search.callees(self.con, "search"))
+        callees = {r["callee"]: r for r in search.callees(self.con, "search")}
+        self.assertEqual(callees["build_index"]["file"], "src/service.py")
+        self.assertEqual(callees["build_index"]["line"], 5)
+        self.assertEqual(callees["build_index"]["kind"], "function")
+        # `store.load(...)` names a method reached through a variable: it resolves
+        # to Store.load, not to the line of the call.
+        self.assertEqual(callees["load"]["line"], 13)
+        self.assertEqual(callees["load"]["kind"], "function")
+        # an external call has no definition in the index, so it keeps its call site
+        self.assertEqual(callees["values"]["line"], 21)
+        self.assertIsNone(callees["values"]["kind"])
         refs = search.references(self.con, "build_index")
         self.assertTrue(any(r["file"] == "src/service.py" for r in refs))
 
@@ -243,6 +252,9 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertIn("build_index", text)
         outline = mcp_server.call_tool(self.con, "file_outline", {"path": "src/service.py"})
         self.assertIn("Store.load", outline)
+        callees = mcp_server.call_tool(self.con, "callees", {"name": "search"})
+        self.assertIn("Calls:", callees)
+        self.assertIn("src/service.py:5  build_index [function]", callees)
         stats = mcp_server.call_tool(self.con, "index_stats", {})
         self.assertIn("files", stats)
         self.assertIn("symbols with a vector", stats)

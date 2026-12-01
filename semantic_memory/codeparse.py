@@ -9,6 +9,7 @@ LLM a file map and the "who calls what" step.
 import ast
 import os
 import re
+from typing import NamedTuple
 
 from . import config
 
@@ -23,7 +24,18 @@ KEYWORDS = {
 }
 
 IDENT_RE = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
-CALL_RE = re.compile(r"([A-Za-z_$][A-Za-z0-9_$]*)\s*\(")
+CALL_RE = re.compile(
+    r"(?<![\w$])([A-Za-z_$][\w$]*(?:\s*(?:\.|::)\s*[A-Za-z_$][\w$]*)*)"
+    r"\s*(!)?\s*\(")
+ENUM_VARIANT_RE = re.compile(
+    r"^\s*(?:#\[[^\]]*\]\s*)*(?:[A-Za-z_]\w*)\s*(?:\(|\{|,|=|$)")
+RUST_ARM_ARROW = "=>"
+RUST_GUARD_RE = re.compile(r"\bif\b")
+# Receiver names that stand for the enclosing type: `self.m` / `cls.m` / `this.m`.
+RECEIVERS = frozenset(("self", "cls", "this"))
+# In JS and TS a bare call inside a class binds to a module function, not to a
+# method, so it must not be qualified with the class name.
+NO_IMPLICIT_RECEIVER = frozenset(("javascript", "typescript"))
 
 DEF_PATTERNS = {
     "javascript": [
@@ -94,6 +106,14 @@ class Symbol:
         self.body = body
 
 
+class Call(NamedTuple):
+    qual: str | None
+    callee: str
+    callee_qual: str | None
+    line: int
+    kind: str | None
+
+
 class FileParse:
     __slots__ = ("path", "lang", "lines", "symbols", "calls", "refs", "imports")
 
@@ -102,7 +122,7 @@ class FileParse:
         self.lang = lang
         self.lines = lines
         self.symbols = []
-        self.calls = []      # (qual or None, callee, line)
+        self.calls = []      # Call(owner qual or None, bare callee, qualified alias, line, kind)
         self.refs = []       # (name, line)
         self.imports = []
 
@@ -140,6 +160,7 @@ def parse(path, text):
         _parse_python(fp, text)
     else:
         _parse_generic(fp)
+    fp.calls = list(dict.fromkeys(fp.calls))
     return fp
 
 
@@ -169,50 +190,191 @@ def _parse_python(fp, text):
                 continue
             stack.extend(ast.iter_child_nodes(n))
 
-    def collect(node, qual):
+    def collect(node, qual, class_qual):
         for n in pruned(node):
-            _record_use(fp, n, qual)
+            _record_use(fp, n, qual, class_qual)
 
-    def walk(node, prefix):
+    def walk(node, prefix, class_qual):
         for child in ast.iter_child_nodes(node):
             if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 qual = prefix + child.name
                 make(child, qual, "function")
-                collect(child, qual)
-                walk(child, qual + ".")
+                collect(child, qual, class_qual)
+                walk(child, qual + ".", class_qual)
             elif isinstance(child, ast.ClassDef):
                 qual = prefix + child.name
                 make(child, qual, "class")
-                collect(child, qual)
-                walk(child, qual + ".")
+                # Class-body code has no implicit method receiver; methods do.
+                collect(child, qual, None)
+                walk(child, qual + ".", qual)
             else:
                 # Outside any function/class: record module-level calls and name
                 # uses. Inside a function both are already recorded by collect().
                 if prefix == "":
-                    _record_use(fp, child, None)
-                walk(child, prefix)
+                    _record_use(fp, child, None, None)
+                walk(child, prefix, class_qual)
 
-    walk(tree, "")
+    walk(tree, "", None)
 
 
-def _call_name(func):
+def _attribute_chain(node):
+    """Dotted receiver for `SyncWalk.handle_symlink`, or None if not static."""
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if not isinstance(node, ast.Name):
+        return None
+    parts.append(node.id)
+    return ".".join(reversed(parts))
+
+
+def _call_target(func, class_qual):
+    """Return (bare callee, qualified alias) for a Python call target.
+
+    `self.m` / `cls.m` inside a method become `Class.m`, and an explicit chain such
+    as `SyncWalk.handle_symlink` is stored as written. A bare name never binds to a
+    method in Python, so it gets no qualified alias: only the bare name, which is
+    still resolved to a definition by name when the LLM asks for it.
+    """
     if isinstance(func, ast.Name):
-        return func.id if func.id not in KEYWORDS else None
+        bare = func.id
+        return (bare, None) if bare not in KEYWORDS else (None, None)
     if isinstance(func, ast.Attribute):
-        return func.attr if func.attr not in KEYWORDS else None
-    return None
+        chain = _attribute_chain(func)
+        bare = chain.split(".")[-1] if chain else func.attr
+        if bare in KEYWORDS:
+            return None, None
+        if not chain:
+            return bare, None  # dynamic receiver, e.g. `get().run()`: no owner
+        parts = chain.split(".")
+        if parts[0] in ("self", "cls") and class_qual:
+            return bare, "%s.%s" % (class_qual, ".".join(parts[1:]))
+        return bare, chain
+    return None, None
 
 
-def _record_use(fp, node, qual):
+def _record_use(fp, node, qual, class_qual=None):
     """Record a call or name use; qual is None for module-level calls."""
     if isinstance(node, ast.Call):
-        callee = _call_name(node.func)
+        callee, callee_qual = _call_target(node.func, class_qual)
         if callee:
-            fp.calls.append((qual, callee, node.lineno))
+            fp.calls.append(Call(qual, callee, callee_qual, node.lineno, None))
     elif isinstance(node, ast.Name):
         fp.refs.append((node.id, node.lineno))
     elif isinstance(node, ast.Attribute):
         fp.refs.append((node.attr, node.lineno))
+
+
+def _strip_comments_strings(lines, lang):
+    """Blank comments and string literals while keeping line lengths.
+
+    Call detection runs on these lines, so text such as `given(place)` inside a
+    comment or string cannot become a call row.
+    """
+    out = []
+    in_block = False
+    quote = None
+    for line in lines:
+        chars = list(line)
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if in_block:
+                if ch == "*" and i + 1 < len(line) and line[i + 1] == "/":
+                    chars[i] = chars[i + 1] = " "
+                    in_block = False
+                    i += 2
+                    continue
+                chars[i] = " "
+                i += 1
+                continue
+            if quote:
+                chars[i] = " "
+                if ch == "\\" and i + 1 < len(line):
+                    chars[i + 1] = " "
+                    i += 2
+                    continue
+                if ch == quote:
+                    quote = None
+                i += 1
+                continue
+            if ch == "/" and i + 1 < len(line) and line[i + 1] == "*":
+                chars[i] = chars[i + 1] = " "
+                in_block = True
+                i += 2
+                continue
+            if ch == "/" and i + 1 < len(line) and line[i + 1] == "/":
+                for j in range(i, len(line)):
+                    chars[j] = " "
+                break
+            if ch == "#" and lang in ("python", "ruby", "php"):
+                for j in range(i, len(line)):
+                    chars[j] = " "
+                break
+            if ch in ('"', "'", "`") and not (
+                    ch == "'" and lang == "rust" and not _rust_char_literal(line, i)):
+                quote = ch
+                chars[i] = " "
+            i += 1
+        out.append("".join(chars))
+    return out
+
+
+def _rust_char_literal(line, i):
+    """Distinguish `'x'` from a lifetime such as `'static`."""
+    end = line.find("'", i + 1)
+    return end != -1 and end - i <= 4
+
+
+def _owner_map(symbols):
+    """Assign each line to its innermost symbol, so nested calls appear once."""
+    owners = {}
+    for sym in symbols:
+        for line in range(sym.start, sym.end + 1):
+            current = owners.get(line)
+            if current is None or (sym.start, -sym.end) > (current.start, -current.end):
+                owners[line] = sym
+    return owners
+
+
+def _class_qual(sym, symbols):
+    """Nearest enclosing class/type qual for implicit receiver resolution."""
+    if sym is None:
+        return None
+    if sym.kind in ("class", "type"):
+        return sym.qual
+    outer = [c for c in symbols
+             if c.kind in ("class", "type") and c.start <= sym.start <= c.end]
+    if not outer:
+        return None
+    return min(outer, key=lambda c: c.end - c.start).qual
+
+
+def _enum_variant_lines(fp, masked):
+    """Line numbers that declare enum variants such as `Copy(Place),`."""
+    lines = set()
+    for sym in fp.symbols:
+        if not re.match(r"^\s*(?:pub\s+)?enum\b", masked[sym.start - 1]):
+            continue
+        for j in range(sym.start, min(sym.end, len(masked))):
+            if masked[j].strip() and ENUM_VARIANT_RE.match(masked[j]):
+                lines.add(j + 1)
+    return lines
+
+
+def _rust_arm_body(line):
+    """Drop the pattern of a Rust match arm: `Some(x) => body`.
+
+    A variant pattern looks exactly like a call to the regex, so only the text
+    after the arrow is scanned. A guard (`Some(x) if pred(x) =>`) keeps its
+    calls, because those really are calls.
+    """
+    idx = line.find(RUST_ARM_ARROW)
+    if idx < 0:
+        return line
+    guard = RUST_GUARD_RE.search(line[:idx])
+    return line[guard.end():] if guard else line[idx + len(RUST_ARM_ARROW):]
 
 
 def _parse_generic(fp):
@@ -220,7 +382,8 @@ def _parse_generic(fp):
     if not patterns:
         _refs_only(fp)
         return
-    for i, line in enumerate(fp.lines):
+    masked = _strip_comments_strings(fp.lines, fp.lang)
+    for i, line in enumerate(masked):
         kind = None
         name = None
         for rx, k in patterns:
@@ -233,13 +396,43 @@ def _parse_generic(fp):
             continue
         end = _extent(fp.lines, i, fp.lang)
         body = "\n".join(fp.lines[i:end])[:config.MAX_BODY_CHARS]
-        fp.symbols.append(Symbol(name, name, kind, i + 1, end, line.strip(),
-                                 "", body))
-        for j in range(i, end):
-            for m in CALL_RE.findall(fp.lines[j]):
-                if m not in KEYWORDS:
-                    fp.calls.append((name, m, j + 1))
+        fp.symbols.append(Symbol(name, name, kind, i + 1, end,
+                                 fp.lines[i].strip(), "", body))
     _qualify_nested(fp)
+    definitions = {sym.start for sym in fp.symbols}
+    variants = _enum_variant_lines(fp, masked)
+    owners = _owner_map(fp.symbols)
+    for i, masked_line in enumerate(masked, 1):
+        if i in definitions or i in variants:
+            continue
+        line = _rust_arm_body(masked_line) if fp.lang == "rust" else masked_line
+        owner = owners.get(i)
+        class_qual = _class_qual(owner, fp.symbols)
+        for match in CALL_RE.finditer(line):
+            chain, bang = match.group(1), match.group(2)
+            parts = [p for p in re.split(r"\s*(?:\.|::)\s*", chain.strip()) if p]
+            if not parts:
+                continue
+            callee = parts[-1]
+            if callee in KEYWORDS:
+                continue
+            kind = "macro" if bang else None
+            if bang:
+                # `name!(...)` is a macro invocation, not a call to a symbol.
+                callee_qual = None
+            elif len(parts) > 1:
+                if parts[0] in RECEIVERS and class_qual:
+                    callee_qual = class_qual + "." + ".".join(parts[1:])
+                else:
+                    callee_qual = ".".join(parts)
+            elif class_qual and fp.lang not in NO_IMPLICIT_RECEIVER:
+                # Ruby, PHP, Java and C++ bind a bare call inside a type to its
+                # methods; JS and TS do not.
+                callee_qual = "%s.%s" % (class_qual, callee)
+            else:
+                callee_qual = None
+            fp.calls.append(Call(owner.qual if owner else None, callee,
+                                 callee_qual, i, kind))
 
 
 def _qualify_nested(fp):
@@ -251,9 +444,7 @@ def _qualify_nested(fp):
         outer = [c for c in classes if c.start < sym.start <= c.end]
         if outer:
             inner = min(outer, key=lambda c: c.end - c.start)
-            sym.qual = "%s.%s" % (inner.name, sym.name)
-            fp.calls = [(inner.name + "." + callee if q == sym.name else q,
-                         callee, line) for q, callee, line in fp.calls]
+            sym.qual = "%s.%s" % (inner.qual, sym.name)
 
 
 def _extent(lines, start, lang):

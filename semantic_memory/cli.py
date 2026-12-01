@@ -179,7 +179,11 @@ def main(argv=None):
                     r["file"], r["line"], r["qual"] or "(module)",
                     r["kind"] or "module", freshness.marker(r.get("freshness"))))
         elif cmd == "callees":
-            print("calls: " + ", ".join(search.callees(con, args.arg)))
+            print("calls:")
+            for r in search.callees(con, args.arg):
+                print("  %s:%d  %s%s" % (
+                    r["file"], r["line"], r["callee"],
+                    " [%s]" % r["kind"] if r.get("kind") else ""))
         else:
             print("used in:")
             for r in search.references(con, args.arg):

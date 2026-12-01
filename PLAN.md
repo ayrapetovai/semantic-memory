@@ -460,6 +460,14 @@ Tests:
 
 ## 7. Phase 4 — Cleaner call graph
 
+**Status: done** (2026-12-01). Implemented in `codeparse.py` (`_call_target`,
+`_attribute_chain`, `_rust_arm_body`, `_enum_variant_lines`), `db.py` (additive
+`callee_qual`/`kind` columns), `codeindex.py` (`PARSER_GEN` stamp), `search.py`
+(`_sym_by`, `_callee_target`, `callees`, `callers`) and the MCP/CLI renderers.
+A bare callee is also matched by symbol name, so a method reached through a
+receiver variable (`store.load(...)`) resolves to `Store.load` rather than the
+call site; unresolved externals keep the call site.
+
 ### 7.1 Callees with file and line
 
 Change `search.callees()` to return:

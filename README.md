@@ -162,6 +162,7 @@ root is the cwd, overridden with `--root`):
 .venv/bin/python -m semantic_memory.cli index
 .venv/bin/python -m semantic_memory.cli symbol Store.load
 .venv/bin/python -m semantic_memory.cli callers build_index
+.venv/bin/python -m semantic_memory.cli callees index_root
 .venv/bin/python -m semantic_memory.cli facts "cooling fan" --topic node
 .venv/bin/python -m semantic_memory.cli add "PSU: 550 W, 80+" --topic node
 .venv/bin/python -m semantic_memory.cli facts "cooling fan" --min-sim 0.5 --exclude-topic chat
@@ -463,7 +464,13 @@ adds the indexed body, `maxLines` caps it, and `lines: [start, end]` selects
 absolute file lines clamped to the symbol — stale files show `[snapshot]` and a
 reindex hint instead of current lines. `path` filters symbols literally.
 `batch` groups up to 8 calls with per-call error isolation, deduplication and a
-shared `maxResultChars` (default 20000). All symbol bodies in one call
+shared `maxResultChars` (default 20000). `callees` lists each call target with
+its definition site (`file:line  name [kind]`), so "what does this call" resolves
+to code the LLM can open; an external target keeps its call site instead.
+`self.m` / `this.m` / `cls.m` are stored under the owning class, so
+`callers("Store.load")` also finds calls made through `self`, and a bare callee
+is matched by symbol name too (`store.load(...)` → `Store.load`). All symbol
+bodies in one call
 share `SEMANTIC_MEMORY_SYMBOL_RESULT_MAX_LINES` (default 160); misses scan at
 most `SEMANTIC_MEMORY_MISS_SCAN_FILES` (2000) files and
 `SEMANTIC_MEMORY_MISS_SCAN_BYTES` (200000) bytes each. `facts_search` accepts

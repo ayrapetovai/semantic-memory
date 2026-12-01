@@ -36,7 +36,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS sym_fts USING fts5(
 CREATE TABLE IF NOT EXISTS sym_vec (id INTEGER PRIMARY KEY, emb BLOB);
 
 CREATE TABLE IF NOT EXISTS call (
-  sym_id INTEGER, callee TEXT, file TEXT, line INTEGER
+  sym_id INTEGER, callee TEXT, callee_qual TEXT, kind TEXT, file TEXT, line INTEGER
 );
 CREATE TABLE IF NOT EXISTS ref (
   name TEXT, file TEXT, line INTEGER
@@ -61,6 +61,13 @@ def _migrate(con):
         con.execute("ALTER TABLE file ADD COLUMN mtime_ns INTEGER")
     if "indexed_at" not in file_cols:
         con.execute("ALTER TABLE file ADD COLUMN indexed_at TEXT")
+
+    call_cols = {r[1] for r in con.execute("PRAGMA table_info(call)").fetchall()}
+    if "callee_qual" not in call_cols:
+        con.execute("ALTER TABLE call ADD COLUMN callee_qual TEXT")
+    if "kind" not in call_cols:
+        con.execute("ALTER TABLE call ADD COLUMN kind TEXT")
+    con.execute("CREATE INDEX IF NOT EXISTS ix_call_callee_qual ON call(callee_qual)")
 
 
 def connect(db_path=None):

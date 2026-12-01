@@ -35,6 +35,20 @@
   `--compact` in the CLI), and the new `batch` tool runs up to 8 calls with
   deduplication, per-call error isolation and a shared `maxResultChars` budget
   (default 20000). MCP tool count is 14.
+- **Call graph**: `callees` now reports `file:line  name [kind]` instead of bare
+  names — the definition site of an indexed target, the call site for an external
+  one. The `call` table gained additive `callee_qual` and `kind` columns, so
+  `self.m` / `cls.m` / `this.m` are stored as `Class.m` and `callers("Class.m")`
+  finds both explicit chains and receiver calls; a bare callee is additionally
+  matched by symbol name, so `store.load(...)` points at `Store.load`.
+  `name!(...)` is recorded as a macro. Parsing noise is dropped: comments and
+  strings are masked before the call scan, definition lines are not treated as
+  calls, enum variants (`Copy(Place),`) and Rust match-arm patterns are not calls
+  (a guard such as `if pred(p) =>` keeps its calls), and duplicate call sites are
+  collapsed. A `parser_gen` stamp in the index meta forces one full reparse after
+  a parser change, so rows written by an older parser are replaced rather than
+  carried forward; a partial rebuild leaves the stamp stale and the next full
+  rebuild advances it.
 
 ## 0.2.0 — 2026-11-23
 
