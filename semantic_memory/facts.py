@@ -79,25 +79,41 @@ def _bullet(raw):
     return body.strip(), added, superseded
 
 
-def parse_entries(path):
-    """Topic file -> [{"num","text","added","superseded"}]; archived bullets skipped."""
+def parse_entries(path, include_archive=False):
+    """Topic file -> [{"num","text","added","superseded","archived"}].
+
+    Active bullets are numbered exactly as the fact index numbers them, so a bullet's
+    id is the same whether or not history is shown. Bullets under a heading naming
+    "archive" or "superseded" are history: they are never indexed, numbered in their
+    own section, and returned only when include_archive is true.
+    """
     entries, heading = [], ""
+    active = archived = 0
     with open(path, "r", encoding="utf-8") as f:
         for line in f.read().splitlines():
             s = line.strip()
             if s.startswith("#"):
                 heading = s.lstrip("#").strip()
                 continue
-            if not s.startswith("- ") or ARCHIVE_RE.search(heading):
+            if not s.startswith("- "):
                 continue
             text, added, superseded = _bullet(s)
             if not text:
                 continue
+            if ARCHIVE_RE.search(heading):
+                if not include_archive:
+                    continue
+                archived += 1
+                num = archived
+            else:
+                active += 1
+                num = active
             entries.append({
-                "num": len(entries) + 1,
+                "num": num,
                 "text": "%s :: %s" % (heading, text) if heading else text,
                 "added": added,
                 "superseded": superseded,
+                "archived": ARCHIVE_RE.search(heading) is not None,
             })
     return entries
 
@@ -109,6 +125,55 @@ def read_entries():
             out.append((topic, entry["num"], entry["text"],
                         entry["added"], entry["superseded"]))
     return out
+
+
+def fact_ref(entry):
+    """`#topic:num` for a searchable bullet, `#topic:archiveN` for a history one."""
+    if entry["archived"]:
+        return "#%s:archive%d" % (entry["topic"], entry["num"])
+    return "#%s:%d" % (entry["topic"], entry["num"])
+
+
+def topic_counts(include_archive=False):
+    """Fact count per topic file, keyed by topic name.
+
+    The default is what facts_list shows by default: active bullets only. With
+    include_archive the history bullets are counted too, so the number matches
+    facts_list(includeArchive: true).
+    """
+    counts = {}
+    for topic, path in topic_files():
+        entries = parse_entries(path, include_archive=True)
+        counts[topic] = sum(1 for e in entries
+                            if include_archive or (not e["archived"] and not e["superseded"]))
+    return counts
+
+
+def list_facts(topics=None, limit=50, include_archive=False):
+    """memory/*.md -> {"rows","total","hidden","truncated"}.
+
+    rows are the bullets facts_search can actually return: active ones under ordinary
+    headings, each with topic, num, text, added, superseded and archived. Bullets
+    under an archive heading and bullets marked `superseded` stay in the file but are
+    never indexed, so they are counted in hidden and listed only when
+    include_archive is true. total is the number of listable bullets, truncated how
+    many the limit dropped.
+    """
+    wanted = set(topics) if topics else None
+    rows, hidden = [], 0
+    for topic, path in topic_files():
+        if wanted is not None and topic not in wanted:
+            continue
+        for entry in parse_entries(path, include_archive=True):
+            if (entry["archived"] or entry["superseded"]) and not include_archive:
+                hidden += 1
+                continue
+            rows.append(dict(entry, topic=topic))
+    rows.sort(key=lambda r: (r["topic"], bool(r["archived"] or r["superseded"]),
+                              r["num"]))
+    limit = max(1, int(limit))
+    return {"rows": rows[:limit], "total": len(rows), "hidden": hidden,
+            "truncated": len(rows) - len(rows[:limit])}
 
 
 def topic_base(con, topic):
@@ -381,7 +446,7 @@ def finding_detail(f):
 
 
 def known_topics(con):
-    names = {os.path.splitext(p)[0] for _, p in topic_files()}
+    names = {topic for topic, _ in topic_files()}
     names |= {t for (t,) in con.execute("SELECT DISTINCT topic FROM fact").fetchall()}
     names |= {k[len("topic:"):] for k, _ in con.execute(
         "SELECT k, v FROM meta WHERE k LIKE 'topic:%'").fetchall()}

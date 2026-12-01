@@ -84,5 +84,36 @@ class FactsLifecycleTest(unittest.TestCase):
         self.assertIn("Decision number 0.", result.split("## Archive")[1])
 
 
+    def test_listing_hides_history_until_it_is_asked(self):
+        """facts.list_facts is exactly what facts_search can reach, ids included."""
+        view = facts.list_facts()
+        self.assertEqual([1, 3], [r["num"] for r in view["rows"]])
+        self.assertEqual(2, view["total"])
+        self.assertEqual(2, view["hidden"])  # the superseded bullet and the archived one
+        self.assertEqual(0, view["truncated"])
+        self.assertEqual("#lifecycle:1", facts.fact_ref(view["rows"][0]))
+
+        full = facts.list_facts(include_archive=True)
+        self.assertEqual(4, full["total"])
+        self.assertEqual(0, full["hidden"])
+        self.assertEqual({"#lifecycle:1", "#lifecycle:3", "#lifecycle:archive1"},
+                         {facts.fact_ref(r) for r in full["rows"] if not r["superseded"]})
+
+    def test_topic_counts_and_limits(self):
+        self.assertEqual(2, facts.topic_counts()["lifecycle"])
+        self.assertEqual(4, facts.topic_counts(include_archive=True)["lifecycle"])
+        one = facts.list_facts(limit=1)
+        self.assertEqual(1, len(one["rows"]))
+        self.assertEqual(1, one["truncated"])
+
+        with open(os.path.join(config.MEMORY_DIR, "plugin.md"), "w", encoding="utf-8") as f:
+            f.write("# plugin\n\n## Decision stream\n\n- Bridge reloads memory.\n")
+        self.assertEqual({"lifecycle": 2, "plugin": 1}, facts.topic_counts())
+        only = facts.list_facts(topics=["plugin"])
+        self.assertEqual(["plugin"], [r["topic"] for r in only["rows"]])
+        self.assertEqual(0, only["hidden"])
+
+
+
 if __name__ == "__main__":
     unittest.main()

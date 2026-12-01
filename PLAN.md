@@ -537,6 +537,13 @@ Tests using synthetic Rust/Python fixtures:
 
 ## 8. Phase 5 — Facts usability
 
+**Status: done** (2026-12-02). Implemented in `facts.py` (`parse_entries` gained
+`include_archive`, plus `topic_counts`, `list_facts`, `fact_ref` and a
+`known_topics` fix), `mcp_server.py` (`topics_list`, `facts_list`, the shared
+`_topic_hint` for `facts_search` and `facts_list` misses, the rewritten
+`facts_add` description) and `cli.py` (`topics`, `facts --list`, `--archived`).
+Topics stay runtime state: the static schema does not name any of them.
+
 ### 8.1 `topics_list`
 
 Add MCP tool:

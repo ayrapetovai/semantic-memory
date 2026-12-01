@@ -133,5 +133,43 @@ class CliTest(unittest.TestCase):
         self.assertIn("gc:", gc.stdout)
 
 
+    def test_topics_and_fact_listing(self):
+        """CLI parity for the MCP topics_list and facts_list tools."""
+        with open(os.path.join(self.tmp, "memory", "flow.md"), "w", encoding="utf-8") as f:
+            f.write("# flow\n\n## Decision stream\n\n"
+                    "- (2026-01-01) Keep the code root as the process cwd.\n"
+                    "- (2026-01-02, superseded 2026-03-01) Chdir per project instead.\n"
+                    "- Cache the embedding matrix per index generation.\n\n"
+                    "## Archive\n\n- (2020-01-01) Bundle with pipenv.\n")
+        with open(os.path.join(self.tmp, "memory", "plugin.md"), "w", encoding="utf-8") as f:
+            f.write("# plugin\n\n## Decision stream\n\n- Bridge reloads memory.\n")
+
+        topics = self.run_cli("topics")
+        self.assertEqual(0, topics.returncode, topics.stderr)
+        self.assertIn("flow (2 facts)", topics.stdout)
+        self.assertIn("plugin (1 fact)", topics.stdout)
+
+        listed = self.run_cli("facts", "--list")
+        self.assertEqual(0, listed.returncode, listed.stderr)
+        self.assertIn("#flow:1", listed.stdout)
+        self.assertIn("#plugin:1", listed.stdout)
+        self.assertNotIn("Chdir", listed.stdout)  # history is hidden by default
+        self.assertIn("--archived", listed.stdout)
+
+        history = self.run_cli("facts", "--list", "--archived")
+        self.assertIn("#flow:archive1 [archived]", history.stdout)
+        self.assertIn("[superseded 2026-03-01]", history.stdout)
+
+        one = self.run_cli("facts", "--list", "-k", "1")
+        self.assertIn("#flow:1", one.stdout)
+        self.assertNotIn("#plugin:1", one.stdout)
+        self.assertIn("2 more", one.stdout)
+
+        miss = self.run_cli("facts", "zzzqqqxxxyyy")
+        self.assertIn("Known topics: flow, plugin", miss.stdout)
+        self.assertIn('facts_list(topics=["flow"])', miss.stdout)
+
+
+
 if __name__ == "__main__":
     unittest.main()

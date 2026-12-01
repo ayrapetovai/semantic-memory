@@ -258,8 +258,10 @@ class SemanticMemoryTest(unittest.TestCase):
         stats = mcp_server.call_tool(self.con, "index_stats", {})
         self.assertIn("files", stats)
         self.assertIn("symbols with a vector", stats)
-        # 13 + batch; Phase 5 adds facts_list and topics_list → 16.
-        self.assertEqual(len(mcp_server.TOOLS), 14)
+        # 13 + batch, plus Phase 5 topics_list and facts_list.
+        self.assertEqual(len(mcp_server.TOOLS), 16)
+        self.assertEqual({"facts_list", "topics_list"}
+                         - {t["name"] for t in mcp_server.TOOLS}, set())
 
     def test_mcp_code_search_without_vectors(self):
         """useEmbed=false searches exact tokens only, like --no-embed in the CLI."""
@@ -357,6 +359,116 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertEqual(codeparse.language("a.py"), "python")
         self.assertEqual(codeparse.language("a.tsx"), "typescript")
         self.assertIsNone(codeparse.language("a.md"))
+
+
+class TopicListingTest(unittest.TestCase):
+    """topics_list, facts_list and the guidance a facts miss leaves behind."""
+
+    FLOW = """# flow
+
+## Decision stream
+
+- (2026-11-01) Pin numpy 2.2.
+- (2026-11-05, superseded 2026-11-20) Use pipenv.
+- Cache the embedding matrix per index generation.
+
+## Archive
+
+- (2020-01-01) Bundle with pipenv.
+"""
+
+    PLUGIN = "# plugin\n\n## Decision stream\n\n" \
+             "- Bridge reloads memory on session start.\n"
+
+    def setUp(self):
+        self._memory = config.MEMORY_DIR
+        self.dir = tempfile.mkdtemp()
+        config.MEMORY_DIR = os.path.join(self.dir, "memory")
+        os.makedirs(config.MEMORY_DIR)
+        for name, body in (("flow", self.FLOW), ("plugin", self.PLUGIN)):
+            with open(os.path.join(config.MEMORY_DIR, name + ".md"), "w",
+                      encoding="utf-8") as f:
+                f.write(body)
+        self.con = db.connect(os.path.join(self.dir, "index.db"))
+        facts.rebuild_facts(self.con)
+
+    def tearDown(self):
+        config.MEMORY_DIR = self._memory
+        self.con.close()
+
+    def test_topics_list_counts_active_facts(self):
+        listed = mcp_server.call_tool(self.con, "topics_list", {})
+        self.assertIn("flow (2 facts)", listed)   # superseded and archived excluded
+        self.assertIn("plugin (1 fact)", listed)  # singular for one fact
+        bare = mcp_server.call_tool(self.con, "topics_list", {"counts": False})
+        self.assertIn("flow", bare)
+        self.assertNotIn("facts)", bare)
+
+    def test_facts_list_default_matches_what_is_searchable(self):
+        out = mcp_server.call_tool(self.con, "facts_list", {})
+        self.assertIn("#flow:1", out)
+        self.assertIn("#flow:3", out)
+        self.assertIn("#plugin:1", out)
+        self.assertNotIn("pipenv", out)  # neither the superseded nor the archived bullet
+        self.assertIn("2 archived/superseded bullet(s)", out)
+        self.assertIn("includeArchive", out)
+
+    def test_facts_list_include_archive_tags_history(self):
+        out = mcp_server.call_tool(self.con, "facts_list", {"includeArchive": True})
+        self.assertIn("#flow:archive1 [archived]", out)
+        self.assertIn("#flow:2 [superseded 2026-11-20]", out)
+        self.assertNotIn("not searchable", out)
+        self.assertNotIn("history bullets", out)
+
+    def test_facts_list_limit_and_topic_filter(self):
+        one = mcp_server.call_tool(self.con, "facts_list", {"limit": 1})
+        self.assertIn("#flow:1", one)
+        self.assertNotIn("#plugin:1", one)
+        self.assertIn("2 more", one)
+
+        only = mcp_server.call_tool(self.con, "facts_list", {"topics": ["plugin"]})
+        self.assertIn("#plugin:1", only)
+        self.assertNotIn("#flow:", only)
+
+        gone = mcp_server.call_tool(self.con, "facts_list", {"topics": ["deleted"]})
+        self.assertIn("No active facts in deleted", gone)
+        self.assertIn('facts_list(topics=["flow"])', gone)
+
+    def test_facts_search_miss_names_topics_and_next_call(self):
+        miss = mcp_server.call_tool(self.con, "facts_search",
+                                    {"query": "zzzqqqxxxyyy", "useEmbed": False})
+        self.assertIn("No facts match the query", miss)
+        self.assertIn("Known topics: flow, plugin", miss)
+        self.assertIn('facts_list(topics=["flow"])', miss)
+
+    def test_facts_search_miss_respects_topic_and_exclusions(self):
+        scoped = mcp_server.call_tool(self.con, "facts_search",
+                                      {"query": "zzz", "topic": "flow",
+                                       "excludeTopics": ["plugin"], "useEmbed": False})
+        self.assertIn("Topic 'flow' holds 2 fact(s)", scoped)
+        self.assertNotIn("plugin", scoped)
+        self.assertIn('facts_list(topics=["flow"])', scoped)
+
+    def test_topic_hint_is_bounded(self):
+        """More topics than a model can act on are truncated, not dumped."""
+        for i in range(12):
+            with open(os.path.join(config.MEMORY_DIR, "extra%d.md" % i), "w",
+                      encoding="utf-8") as f:
+                f.write("# extra%d\n\n## Decision stream\n\n- Note %d.\n" % (i, i))
+        miss = mcp_server.call_tool(self.con, "facts_search",
+                                    {"query": "zzzqqqxxxyyy", "useEmbed": False})
+        self.assertIn("(+4 more)", miss)
+        self.assertNotIn("plugin", miss)  # the tail is truncated, names are sorted
+
+    def test_facts_add_describes_the_conventions(self):
+        tool = {t["name"]: t for t in mcp_server.TOOLS}["facts_add"]
+        for phrase in ("One bullet = one fact", "memory/<topic>.md", "(YYYY-MM-DD)",
+                       "force=true", "redacted best-effort", "topics_list"):
+            self.assertIn(phrase, tool["description"])
+        # Topics are runtime state: the static schema must not promise any of them.
+        self.assertNotIn("flow", tool["description"])
+
+
 
 
 if __name__ == "__main__":

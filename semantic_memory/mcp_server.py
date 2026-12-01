@@ -95,6 +95,24 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "Filter by path substring."},
          "limit": {"type": "integer", "description": "Number of files, defaults to 40."}}}},
+    {"name": "topics_list",
+     "description": "Topics of project memory: the names of the memory/<topic>.md files. "
+                    "Pass one of these to facts_search or facts_list; facts_add creates "
+                    "a new topic when the name is unknown.",
+     "inputSchema": {"type": "object", "properties": {
+         "counts": {"type": "boolean",
+                    "description": "Show how many facts each topic holds (default true)."}}}},
+    {"name": "facts_list",
+     "description": "List facts by topic in file order — no relevance ranking, so it "
+                    "answers \"what does this topic hold\" when a search finds nothing. "
+                    "Archived and superseded bullets are kept for history and are not "
+                    "searchable, so they appear only with includeArchive.",
+     "inputSchema": {"type": "object", "properties": {
+         "topics": {"type": "array", "items": {"type": "string"},
+                    "description": "Topics to list; omit for all of them."},
+         "limit": {"type": "integer", "description": "Maximum bullets, default 50."},
+         "includeArchive": {"type": "boolean",
+                            "description": "Also show archived and superseded bullets."}}}},
     {"name": "facts_search",
      "description": "Search over project memory (memory/*.md): decisions, conventions, "
                     "notes about code. One bullet = one fact. Relevant-to-the-query "
@@ -112,9 +130,13 @@ TOOLS = [
                     "exact tokens only, like --no-embed in the CLI."}},
          "required": ["query"]}},
     {"name": "facts_add",
-     "description": "Write a fact into project memory. One bullet = one fact. "
-                    "Identical or near-identical facts in the topic are skipped "
-                    "unless force=true; secrets are redacted.",
+     "description": "Write a durable decision or convention into project memory. One "
+                    "bullet = one fact, so state one thing. The topic becomes "
+                    "memory/<topic>.md and an unknown topic is created automatically; an "
+                    "(YYYY-MM-DD) prefix is added when absent; a duplicate of an existing "
+                    "bullet (same wording or a close meaning) is skipped unless force=true; "
+                    "secrets are redacted best-effort. Read what a topic already holds with "
+                    "topics_list and facts_list.",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "Fact text: a decision or convention."},
          "topic": {"type": "string", "description": "Topic; a new topic file is created when the name is unknown."},
@@ -219,6 +241,34 @@ def _fmt_miss(con, name):
 
 def _number_line(n, text):
     return "    %4d | %s" % (n, text)
+
+
+def _topic_hint(con, args):
+    """Runtime topic discovery for a facts miss: a bounded list plus the next call.
+
+    Topics are file state, not schema, so they are surfaced here instead of baked into
+    the static tool description. `topic` and `excludeTopics` shape which names appear.
+    """
+    exclude = {str(t) for t in (args.get("excludeTopics") or [])}
+    topic = args.get("topic")
+    counts = facts.topic_counts()
+    names = [t for t in facts.known_topics(con)
+             if t not in exclude and t != topic and counts.get(t)]
+    lines = []
+    if topic:
+        held = counts.get(topic, 0)
+        lines.append("Topic %r holds %d fact(s)." % (topic, held))
+    shown = names[:10]
+    if shown:
+        more = len(names) - len(shown)
+        suffix = " (+%d more)" % more if more else ""
+        lines.append("Known topics: %s%s" % (", ".join(shown), suffix))
+    elif not topic:
+        lines.append("No memory topics yet: facts_add writes one into memory/<topic>.md.")
+    first = topic if counts.get(topic) else (shown[0] if shown else None)
+    example = 'facts_list(topics=["%s"])' % first if first else "facts_list()"
+    lines.append("Try %s or facts_add to record a new fact." % example)
+    return "\n".join(lines)
 
 
 def _symbol_lines(s, body, lo, hi, cache):
@@ -422,6 +472,41 @@ def _dispatch(con, name, args):
                 r["path"], r["lang"], r["lines"], r["summary"],
                 freshness.marker(r.get("freshness"))) for r in rows)
 
+    if name == "topics_list":
+        counts = facts.topic_counts()
+        names = [t for t in facts.known_topics(con) if counts.get(t)]
+        if not names:
+            return "No memory topics yet. facts_add writes one into memory/<topic>.md."
+        show = bool(args.get("counts", True))
+        return "Topics:\n" + "\n".join(
+            "  %s (%s)" % (t, "%d %s" % (counts[t], "fact" if counts[t] == 1 else "facts"))
+            if show else t for t in names)
+
+    if name == "facts_list":
+        include = bool(args.get("includeArchive"))
+        view = facts.list_facts(topics=args.get("topics"),
+                                limit=int(args.get("limit") or 50),
+                                include_archive=include)
+        if not view["rows"]:
+            requested = args.get("topics")
+            head = ("No active facts in %s." % ", ".join(map(str, requested))
+                    if requested else "No facts yet.")
+            return head + "\n" + _topic_hint(con, args)
+        lines = ["Facts:"]
+        for r in view["rows"]:
+            tag = (" [archived]" if r["archived"]
+                   else " [superseded %s]" % r["superseded"] if r["superseded"] else "")
+            lines.append("  %s%s  %s%s" % (
+                facts.fact_ref(r), tag, r["text"],
+                (" (%s)" % r["added"]) if r.get("added") else ""))
+        if view["truncated"]:
+            lines.append("... %d more; raise limit." % view["truncated"])
+        if view["hidden"] and not include:
+            lines.append("%d archived/superseded bullet(s) are history and not "
+                         "searchable; facts_list(includeArchive: true) shows them."
+                         % view["hidden"])
+        return "\n".join(lines)
+
     if name == "facts_search":
         hits = search.search_facts(con, args.get("query", ""),
                                    int(args.get("k") or 5), args.get("topic"),
@@ -429,7 +514,7 @@ def _dispatch(con, name, args):
                                    exclude_topics=args.get("excludeTopics"),
                                    min_sim=args.get("minSim"))
         if not hits:
-            return "No facts match the query."
+            return "No facts match the query.\n" + _topic_hint(con, args)
         return "Facts:\n" + "\n".join(
             "  #%s:%d (score %.4f, %s) %s%s" % (
                 h["topic"], h["num"], h["score"], h["via"], h["text"],
@@ -457,13 +542,8 @@ def _dispatch(con, name, args):
         lines = ["Memory lint: %d finding(s), %d exact duplicate(s) removed."
                  % (len(rows), report["removed"])]
         for f in rows:
-            detail = ""
-            if f["kind"] in ("duplicate", "near-duplicate"):
-                detail = " of #%s:%d" % (f["topic"], f["of"])
-            elif f["kind"] == "stale":
-                detail = " age %d days" % f["age"]
             lines.append("  %s: #%s:%d%s — %s" % (
-                f["kind"], f["topic"], f["num"], detail, f["text"][:160]))
+                f["kind"], f["topic"], f["num"], facts.finding_detail(f), f["text"][:160]))
         return "\n".join(lines)
 
     if name == "index_rebuild":

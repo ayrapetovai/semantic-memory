@@ -23,7 +23,7 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
     marked stale in search results; `index_rebuild` accepts a file or directory;
   - `search.py` — hybrid: SQLite FTS5 over tokens (including camelCase splitting) +
     MiniLM vectors, merged by rank;
-  - `mcp_server.py` — MCP server on stdio, 13 tools, no external dependencies;
+  - `mcp_server.py` — MCP server on stdio, 16 tools, no external dependencies;
   - `bridge.py` — NDJSON bridge for the plugin (`recall` / `add` / `reindex` / `lint` / `stats`);
   - `cli.py` — the same functionality from the command line;
   - `gc.py` — removes orphaned per-root index databases from the cache.
@@ -166,6 +166,8 @@ root is the cwd, overridden with `--root`):
 .venv/bin/python -m semantic_memory.cli facts "cooling fan" --topic node
 .venv/bin/python -m semantic_memory.cli add "PSU: 550 W, 80+" --topic node
 .venv/bin/python -m semantic_memory.cli facts "cooling fan" --min-sim 0.5 --exclude-topic chat
+.venv/bin/python -m semantic_memory.cli topics
+.venv/bin/python -m semantic_memory.cli facts --list [--topic node] [-k 50] [--archived]
 .venv/bin/python -m semantic_memory.cli lint [--apply]
 .venv/bin/python -m semantic_memory.cli gc [--days 90] [--dry-run]
 .venv/bin/python -m semantic_memory.cli stats
@@ -209,6 +211,10 @@ On Windows use `.venv\Scripts\python.exe` instead of `.venv/bin/python`, and
   stale facts (older than `STALE_DAYS`, default 180, env
   `SEMANTIC_MEMORY_STALE_DAYS`). `apply=true` removes only exact duplicates;
   near-duplicates are left for a human.
+- Archived and superseded bullets stay in the file as history and are never
+  indexed, so they cannot surface in a search. `topics_list` / `cli topics` name
+  topics with their active counts; `facts_list` / `cli facts --list` reads a topic
+  in file order and hides history unless `includeArchive` / `--archived`.
 - Secrets (`api_key=…`, `sk-…`, `ghp_…`, `AKIA…`, `Bearer …`, long hex) are masked
   before a bullet is written to a git-tracked `memory/*.md`.
 
@@ -455,9 +461,10 @@ Get-Content tests/mcp_requests.jsonl | .venv\Scripts\python.exe -m semantic_memo
 cat tests/mcp_requests.jsonl | .venv/bin/python -m semantic_memory.mcp
 ```
 
-Tools (14): `code_search`, `batch`, `symbol`, `callers`, `callees`, `references`,
-`file_outline`, `file_read`, `project_map`, `facts_search`, `facts_add`,
-`memory_lint`, `index_rebuild`, `index_stats`. `code_search` accepts `lang`,
+Tools (16): `code_search`, `batch`, `symbol`, `callers`, `callees`, `references`,
+`file_outline`, `file_read`, `project_map`, `topics_list`, `facts_list`,
+`facts_search`, `facts_add`, `memory_lint`, `index_rebuild`, `index_stats`.
+`code_search` accepts `lang`,
 `path`, `minSim`, `useEmbed` and `compact` (one line per hit). `symbol` returns
 only a header, signature and doc by default; `body: true` (or `body: "full"`)
 adds the indexed body, `maxLines` caps it, and `lines: [start, end]` selects
@@ -485,9 +492,19 @@ vector`). `code_search`'s `path`, `file_read` and `index_rebuild` reject paths
 that escape the project root. Filters match literal substrings — `_`, `%` and
 `\` are escaped as SQL LIKE wildcards, so `--path semantic_memory/` cannot reach
 `semanticXmemory/`.
+The memory surface is readable without relevance ranking: `topics_list` names the
+topics currently in `memory/*.md` with a count of their active facts (topics are
+runtime state, so the static schema never promises any of them), and `facts_list`
+reads a topic in file order. Archived and superseded bullets are kept as history
+and are not indexed, so both hide them by default; `includeArchive` (CLI
+`--archived`) shows them tagged `[archived]` or `[superseded <date>]`, numbered
+`#topic:archiveN` so ids of searchable bullets stay stable. A `facts_search` miss
+answers with the topics that exist and the call to try next instead of "No facts
+match the query."
 Practical split: grep for exact identifiers, config strings and dot-directories;
 `code_search` for "where/how does X work" without the code's vocabulary;
-`callers`/`callees`/`refs` for the graph; `facts_search` for memory.
+`callers`/`callees`/`refs` for the graph; `facts_search` for memory, and
+`topics_list`/`facts_list` to read memory as it is written.
 
 ## Measurement and limits
 

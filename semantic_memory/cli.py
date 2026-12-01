@@ -7,7 +7,9 @@ r"""semantic-memory CLI.
   python -m semantic_memory.cli callers name | callees name | refs name
   python -m semantic_memory.cli outline path               file outline
   python -m semantic_memory.cli map [--path sub]           project files
-  python -m semantic_memory.cli facts "cooling fan" [--topic node] [--min-sim 0.35]
+  python -m semantic_memory.cli facts "cooling fan" [-k 8] [--topic node] [--min-sim 0.35]
+  python -m semantic_memory.cli facts --list [-k 50] [--topic node] [--archived]
+  python -m semantic_memory.cli topics                    memory topics and counts
   python -m semantic_memory.cli add "a fact" [--topic flow] [--force]
   python -m semantic_memory.cli lint [--apply]
   python -m semantic_memory.cli gc [--days 90] [--dry-run]
@@ -31,7 +33,7 @@ def main(argv=None):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="semantic-memory: fact memory + code index")
     parser.add_argument("command", help="index|serve|code|symbol|callers|callees|"
-                                        "refs|outline|map|facts|add|lint|gc|stats")
+                                        "refs|outline|map|facts|topics|add|lint|gc|stats")
     parser.add_argument("arg", nargs="?", default="")
     parser.add_argument("--root", default=None, help="code root of the project (defaults to cwd)")
     parser.add_argument("-k", "--k", type=int, default=8, help="number of results")
@@ -46,6 +48,10 @@ def main(argv=None):
                              "(facts and code; exact-token hits are never filtered)")
     parser.add_argument("--exclude-topic", action="append", default=None,
                         help="omit a fact topic (repeatable)")
+    parser.add_argument("--list", action="store_true",
+                        help="facts: list a topic's bullets instead of searching")
+    parser.add_argument("--archived", action="store_true",
+                        help="facts --list: include archived and superseded bullets")
     parser.add_argument("--force", action="store_true", help="rebuild/index bypassing checks")
     parser.add_argument("--apply", action="store_true", help="lint: remove exact duplicates")
     parser.add_argument("--days", type=int, default=None, help="gc: delete index files older than N days")
@@ -104,13 +110,43 @@ def main(argv=None):
                   % (result["topic"], n, len(changed)))
         return 0
 
+    if cmd == "topics":
+        counts = facts.topic_counts()
+        names = [t for t in facts.known_topics(con) if counts.get(t)]
+        if not names:
+            print("no topics yet: add one with `add`")
+            return 0
+        for t in names:
+            print("%s (%d %s)" % (t, counts[t],
+                                  "fact" if counts[t] == 1 else "facts"))
+        return 0
+
+    hint_args = {"topic": args.topic, "excludeTopics": args.exclude_topic}
     if cmd == "facts":
+        if args.list:
+            view = facts.list_facts(topics=[args.topic] if args.topic else None,
+                                    limit=args.k, include_archive=args.archived)
+            if not view["rows"]:
+                print("No active facts.\n" + mcp_server._topic_hint(con, hint_args))
+                return 0
+            for r in view["rows"]:
+                tag = (" [archived]" if r["archived"]
+                       else " [superseded %s]" % r["superseded"] if r["superseded"] else "")
+                print("%s%s  %s%s" % (
+                    facts.fact_ref(r), tag, r["text"],
+                    (" (%s)" % r["added"]) if r.get("added") else ""))
+            if view["truncated"]:
+                print("... %d more; raise -k" % view["truncated"])
+            if view["hidden"] and not args.archived:
+                print("%d archived/superseded bullets are history, not searchable; "
+                      "use --archived" % view["hidden"])
+            return 0
         hits = search.search_facts(con, args.arg, args.k, args.topic,
                                    use_embed=not args.no_embed,
                                    exclude_topics=args.exclude_topic,
                                    min_sim=args.min_sim)
         if not hits:
-            print("no facts")
+            print("No facts match the query.\n" + mcp_server._topic_hint(con, hint_args))
             return 0
         for h in hits:
             print("#%s:%d  %.4f  %s  %s%s" % (

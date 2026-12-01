@@ -49,6 +49,20 @@
   a parser change, so rows written by an older parser are replaced rather than
   carried forward; a partial rebuild leaves the stamp stale and the next full
   rebuild advances it.
+- **Facts usability**: new `topics_list` (the topics in `memory/*.md` with a count of
+  their active facts) and `facts_list` (a topic read in file order, no relevance
+  ranking). Archived and `superseded` bullets stay in the files as history and are
+  never indexed, so both hide them by default; `includeArchive` / `--archived`
+  shows them tagged `[archived]` and `[superseded <date>]`, numbered
+  `#topic:archiveN` so the ids of searchable bullets stay stable. A `facts_search`
+  miss now names the topics that exist (bounded, honouring `topic` and
+  `excludeTopics`) and the call to try next instead of "No facts match the query.",
+  and `facts_add`'s description states the conventions it applies (one bullet per
+  fact, automatic `(YYYY-MM-DD)` prefix, topic file created on demand, duplicate
+  skipped unless `force`, secrets redacted best-effort). CLI parity:
+  `semantic-memory topics` and `facts --list [--topic t] [-k N] [--archived]`. MCP
+  tool count is 16. `facts.known_topics` returns topic names instead of file paths,
+  so topic lookup and fuzzy resolution no longer see absolute paths.
 
 ## 0.2.0 — 2026-11-23
 
