@@ -63,6 +63,11 @@
   `semantic-memory topics` and `facts --list [--topic t] [-k N] [--archived]`. MCP
   tool count is 16. `facts.known_topics` returns topic names instead of file paths,
   so topic lookup and fuzzy resolution no longer see absolute paths.
+- **JSON answers**: every read tool accepts `format: "json"`, which returns the
+  structured data its text view is rendered from instead of rendered text — the
+  two views cannot drift, because the handlers produce both from one `ToolResult`.
+  Write tools stay text-only. `index_stats` now reports `warnings` (a brute-force
+  vector scan above 50k symbols, symbols without a vector) in both views.
 
 ## 0.2.0 — 2026-11-23
 

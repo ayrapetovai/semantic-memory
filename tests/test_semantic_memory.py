@@ -3,6 +3,7 @@ r"""Smoke tests for semantic-memory: code parsing, index, search, MCP tools.
 Run: python tests/test_semantic_memory.py   (from the semantic-memory folder)
 """
 
+import json
 import os
 import sys
 import tempfile
@@ -262,6 +263,35 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertEqual(len(mcp_server.TOOLS), 16)
         self.assertEqual({"facts_list", "topics_list"}
                          - {t["name"] for t in mcp_server.TOOLS}, set())
+
+    def test_mcp_json_format(self):
+        """format: json returns the same data the text view is rendered from."""
+        stats = json.loads(mcp_server.call_tool(self.con, "index_stats",
+                                                {"format": "json"}))
+        self.assertTrue(stats["files"])
+        self.assertIn("warnings", stats)
+        hits = json.loads(mcp_server.call_tool(self.con, "code_search",
+                                               {"query": "build index", "format": "json"}))
+        self.assertIn("build_index", hits["hits"][0]["qual"])
+        miss = json.loads(mcp_server.call_tool(self.con, "symbol",
+                                               {"name": "zzz", "format": "json"}))
+        self.assertEqual(miss["symbols"], [])
+        self.assertTrue(miss["message"])
+        batch = json.loads(mcp_server.call_tool(self.con, "batch", {"calls": [
+            {"name": "index_stats", "arguments": {}}, {"name": "batch", "arguments": {}}],
+            "format": "json"}))
+        self.assertEqual(len(batch["calls"]), 2)
+        self.assertTrue(batch["calls"][0]["data"]["files"])
+        self.assertEqual(batch["calls"][1]["error"], "batch cannot be nested")
+        self.assertFalse(batch["truncated"])
+        # Any other value renders the text the model reads by default.
+        self.assertIn("semantic-memory index",
+                      mcp_server.call_tool(self.con, "index_stats", {"format": "text"}))
+        # The schema advertises format for read tools; write tools stay text-only.
+        schemas = {t["name"]: t["inputSchema"]["properties"] for t in mcp_server.TOOLS}
+        self.assertEqual(schemas["code_search"]["format"]["enum"], ["text", "json"])
+        self.assertNotIn("format", schemas["facts_add"])
+        self.assertNotIn("format", schemas["index_rebuild"])
 
     def test_mcp_code_search_without_vectors(self):
         """useEmbed=false searches exact tokens only, like --no-embed in the CLI."""

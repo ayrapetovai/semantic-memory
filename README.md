@@ -463,7 +463,9 @@ cat tests/mcp_requests.jsonl | .venv/bin/python -m semantic_memory.mcp
 
 Tools (16): `code_search`, `batch`, `symbol`, `callers`, `callees`, `references`,
 `file_outline`, `file_read`, `project_map`, `topics_list`, `facts_list`,
-`facts_search`, `facts_add`, `memory_lint`, `index_rebuild`, `index_stats`.
+`facts_search`, `facts_add`, `memory_lint`, `index_rebuild`, `index_stats`. Read tools
+also accept `format: "json"`, which returns the structured data the text is rendered
+from; write tools stay text-only.
 `code_search` accepts `lang`,
 `path`, `minSim`, `useEmbed` and `compact` (one line per hit). `symbol` returns
 only a header, signature and doc by default; `body: true` (or `body: "full"`)

@@ -18,6 +18,11 @@ from . import codeindex, config, db, embed, facts, freshness, search
 PROTOCOL = "2024-11-05"
 SERVER = {"name": "semantic-memory", "version": "1.0.0"}
 
+# Read tools answer the same data twice: rendered text is what an LLM reads, and
+# "json" hands the same answer to code. Write tools stay text-only.
+_FORMAT = {"type": "string", "enum": ["text", "json"],
+           "description": "\"json\" returns the structured answer instead of text."}
+
 TOOLS = [
     {"name": "code_search",
      "description": "Hybrid search over project code: exact tokens + semantics. "
@@ -34,7 +39,8 @@ TOOLS = [
          "useEmbed": {"type": "boolean", "description": "Search with vectors (default true); "
                    "false searches exact tokens only, like --no-embed in the CLI."},
          "compact": {"type": "boolean", "description": "One line per hit: file:lines "
-                   "qual [kind] via=...; default false."}},
+                   "qual [kind] via=...; default false."},
+         "format": _FORMAT},
          "required": ["query"]}},
     {"name": "batch",
      "description": "Run up to 8 tool calls in one request under a shared output "
@@ -46,7 +52,8 @@ TOOLS = [
                  "arguments": {"type": "object", "description": "Arguments for that tool."}},
              "required": ["name"]}},
          "maxResultChars": {"type": "integer",
-                            "description": "Shared output budget, default 20000."}},
+                            "description": "Shared output budget, default 20000."},
+         "format": _FORMAT},
          "required": ["calls"]}},
     {"name": "symbol",
      "description": "Symbol by name or qual (Class.method). Header, signature and "
@@ -60,48 +67,56 @@ TOOLS = [
          "lines": {"type": "array", "items": {"type": "integer"},
                    "minItems": 2, "maxItems": 2,
                    "description": "Absolute file line range [start, end], clamped to the symbol."},
-         "path": {"type": "string", "description": "Filter by path substring (literal)."}},
+         "path": {"type": "string", "description": "Filter by path substring (literal)."},
+         "format": _FORMAT},
          "required": ["name"]}},
     {"name": "callers",
      "description": "Who calls the symbol — the list of symbols that use it.",
      "inputSchema": {"type": "object", "properties": {
-         "name": {"type": "string", "description": "Name of the called symbol."}},
+         "name": {"type": "string", "description": "Name of the called symbol."},
+         "format": _FORMAT},
          "required": ["name"]}},
     {"name": "callees",
      "description": "What the symbol calls — call targets with file:line and kind.",
      "inputSchema": {"type": "object", "properties": {
-         "name": {"type": "string", "description": "Symbol name."}},
+         "name": {"type": "string", "description": "Symbol name."},
+         "format": _FORMAT},
          "required": ["name"]}},
     {"name": "references",
      "description": "Where the name appears in the project (file:line), including places outside calls.",
      "inputSchema": {"type": "object", "properties": {
-         "name": {"type": "string", "description": "Function, class or method name."}},
+         "name": {"type": "string", "description": "Function, class or method name."},
+         "format": _FORMAT},
          "required": ["name"]}},
     {"name": "file_outline",
      "description": "File map: symbols in order with line ranges and signatures.",
      "inputSchema": {"type": "object", "properties": {
-         "path": {"type": "string", "description": "Path of the file relative to the project root."}},
+         "path": {"type": "string", "description": "Path of the file relative to the project root."},
+         "format": _FORMAT},
          "required": ["path"]}},
     {"name": "file_read",
      "description": "Read a slice of a file with line numbers (up to 200 lines per call).",
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "Path of the file relative to the project root."},
          "offset": {"type": "integer", "description": "First line, 1-based."},
-         "limit": {"type": "integer", "description": "Number of lines, defaults to 120."}},
+         "limit": {"type": "integer", "description": "Number of lines, defaults to 120."},
+         "format": _FORMAT},
          "required": ["path"]}},
     {"name": "project_map",
      "description": "List of indexed files with a summary: language, line count, "
                     "symbols, imports. Use it to see the project structure before editing code.",
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "Filter by path substring."},
-         "limit": {"type": "integer", "description": "Number of files, defaults to 40."}}}},
+         "limit": {"type": "integer", "description": "Number of files, defaults to 40."},
+         "format": _FORMAT}}},
     {"name": "topics_list",
      "description": "Topics of project memory: the names of the memory/<topic>.md files. "
                     "Pass one of these to facts_search or facts_list; facts_add creates "
                     "a new topic when the name is unknown.",
      "inputSchema": {"type": "object", "properties": {
          "counts": {"type": "boolean",
-                    "description": "Show how many facts each topic holds (default true)."}}}},
+                    "description": "Show how many facts each topic holds (default true)."},
+         "format": _FORMAT}}},
     {"name": "facts_list",
      "description": "List facts by topic in file order — no relevance ranking, so it "
                     "answers \"what does this topic hold\" when a search finds nothing. "
@@ -112,7 +127,8 @@ TOOLS = [
                     "description": "Topics to list; omit for all of them."},
          "limit": {"type": "integer", "description": "Maximum bullets, default 50."},
          "includeArchive": {"type": "boolean",
-                            "description": "Also show archived and superseded bullets."}}}},
+                            "description": "Also show archived and superseded bullets."},
+         "format": _FORMAT}}},
     {"name": "facts_search",
      "description": "Search over project memory (memory/*.md): decisions, conventions, "
                     "notes about code. One bullet = one fact. Relevant-to-the-query "
@@ -127,7 +143,8 @@ TOOLS = [
                     "description": "Minimum vector similarity for vector-only hits."},
          "useEmbed": {"type": "boolean",
                     "description": "Search with vectors (default true); false searches "
-                    "exact tokens only, like --no-embed in the CLI."}},
+                    "exact tokens only, like --no-embed in the CLI."},
+         "format": _FORMAT},
          "required": ["query"]}},
     {"name": "facts_add",
      "description": "Write a durable decision or convention into project memory. One "
@@ -148,7 +165,8 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "apply": {"type": "boolean", "description": "Remove exact duplicates."},
          "minSim": {"type": "number", "description": "Near-duplicate threshold."},
-         "staleDays": {"type": "integer", "description": "Age in days for a stale fact."}}}},
+         "staleDays": {"type": "integer", "description": "Age in days for a stale fact."},
+         "format": _FORMAT}}},
     {"name": "index_rebuild",
      "description": "Rebuild the code index under the project root (changed files) or "
                     "completely (force=true). Call it after a large code change, or "
@@ -158,7 +176,7 @@ TOOLS = [
          "force": {"type": "boolean", "description": "Full rebuild, including embeddings."}}}},
     {"name": "index_stats",
      "description": "Index state: number of facts, files, symbols, calls and languages.",
-     "inputSchema": {"type": "object", "properties": {}}},
+     "inputSchema": {"type": "object", "properties": {"format": _FORMAT}}},
 ]
 
 
@@ -770,7 +788,7 @@ def call_tool(con, name, args):
     args, error = _normalize_args(args)
     if error:
         return error
-    return _dispatch(con, name, args).text
+    return _dispatch(con, name, args).render(args.get("format"))
 
 
 def _dispatch(con, name, args):

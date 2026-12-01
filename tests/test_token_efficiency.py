@@ -71,7 +71,8 @@ class TokenEfficiencyTest(unittest.TestCase):
         tools = {tool["name"]: tool for tool in mcp_server.TOOLS}
         self.assertIn("batch", tools)
         symbol = tools["symbol"]["inputSchema"]["properties"]
-        self.assertEqual({"name", "body", "maxLines", "lines", "path"}, set(symbol))
+        self.assertEqual({"name", "body", "maxLines", "lines", "path", "format"},
+                         set(symbol))
         self.assertIn("compact", tools["code_search"]["inputSchema"]["properties"])
 
     def test_symbol_defaults_to_no_body(self):
