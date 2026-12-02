@@ -1,812 +1,498 @@
-# Semantic-memory feature implementation plan
+# Semantic-memory MCP improvement plan
 
-## 1. Source and scope
+## Purpose
 
-This plan is an implementation roadmap.
+Make semantic-memory useful as an MCP tool for LLMs without pretending it can replace `grep`/ripgrep.
 
-The source observations were:
+The tool should remain the best option for navigation: finding symbols, reading signatures and docs, tracing callers/callees, understanding file structure, and recalling project decisions. It should not compete with `grep` on exact literals, regexes, config files, comments, hidden directories, unsupported file types, or raw context.
 
-- stale indexed ranges after an uncommitted edit;
-- `.indexes/*.db{,-wal,-shm}` pollution in target repos;
-- excessive token use from `symbol` and parallel code searches;
-- noisy call-graph output;
-- unhelpful empty `facts_search` results;
-- prose-only MCP output and weak `index_stats`.
+## Short verdict
 
-The implementation goal is to make retrieval trustworthy and cheaper without regressing the current low-overhead design.
+`grep`/ripgrep is the more reliable general-purpose tool. semantic-memory is more useful for oriented code exploration, structured symbol output, call-graph questions, persistent memory, and token-efficient answers.
 
-### Guiding decisions
+If the LLM can have only one tool, use `grep`. If both are available, use semantic-memory first for “where/how does this work?” questions, then use `grep` when exact text, regex, config keys, literals, hidden files, or raw line context are needed.
 
-- Content freshness must be based on file state, not git HEAD alone: uncommitted edits were the actual failure case.
-- Do not rescan the whole tree on every tool call. Use stored metadata, lazy freshness checks, explicit `index_rebuild`, and the plugin's existing post-edit reindex hook described in `FIX_BUGS_PLAN.md §4.1`; this plan introduces no new hook mechanism.
-- Do not automatically edit a user's tracked `.gitignore`. The index lives outside the worktree in the XDG cache.
-- Keep text output as the default. Add structured JSON as an explicit option.
-- Keep MCP, CLI, and bridge behavior aligned where practical, but prioritize MCP because that is where the observed problems occurred.
+## Current comparison
 
-### Relation to `FIX_BUGS_PLAN.md`
-
-`FIX_BUGS_PLAN.md §4.3` deferred the XDG cache index move to keep the cwd default. This plan supersedes that single decision: Phase 2 implements the cache-only XDG default. `FIX_BUGS_PLAN.md §4.1` stays in force — the MCP server scans once per process, and freshness comes from `index_rebuild` plus the plugin's post-edit reindex hook, not from per-call rescans.
-
-## 2. Feature decisions
-
-| Area | Decision | Rationale |
+| Task | Better tool | Notes |
 |---|---|---|
-| Freshness metadata | Implement | Highest correctness value. Hash already exists; add mtime/indexed_at/stale reporting and better miss diagnostics. |
-| Auto-reindex every call | Reject | Too expensive. Add single-file rebuild, freshness flags, and rely on the plugin's post-edit reindex hook instead. |
-| Index location | Implement cache-only XDG default | Removes worktree pollution without mutating user source files. |
-| `.git/` index storage | Defer | Worktrees/submodules make `.git` a file in some repos; XDG cache is simpler and safer. |
-| Auto-edit `.gitignore` | Reject | The index lives outside the worktree, so no ignore rules are needed. |
-| Compact `symbol` | Implement | Clear token win. Keep explicit full-body access. |
-| Compact `code_search` | Implement narrowly | Current output is already body-free; add a one-line mode rather than replacing default format. |
-| `batch` tool | Implement after compact symbol | Useful mainly if per-call output is bounded. |
-| Call graph cleanup | Split into two phases | `file:line` for callees is easy; reliable non-Python parse requires parser work and forced reindex. |
-| `path` on `symbol` | Implement | High value and low cost, but LIKE wildcards must be escaped. |
-| Facts list/topics tools | Implement | Primitives already exist. |
-| Structured JSON output | Implement after data shapes stabilize | Avoid duplicating formatters twice. |
-| Richer `index_stats` | Implement | Index size is easy; dirty counts reuse freshness helpers. |
+| Exact identifier or string | `grep` | Exact and predictable; MCP ranking/tokenization can miss exactness. |
+| Regex, config keys, comments, literals | `grep` | MCP indexes selected code symbols, not arbitrary text. |
+| “Where is X implemented?” with unknown vocabulary | semantic-memory | Hybrid FTS + vector search over symbols. |
+| Function signature, doc, body | semantic-memory | `symbol`, `file_outline`, compact structured output. |
+| Callers, callees, references | semantic-memory | Structured graph; `grep` sees only textual occurrences. |
+| Project memory and decisions | semantic-memory | Facts/topics have no `grep` equivalent. |
+| Hidden directories and unsupported files | `grep` | MCP only indexes selected extensions and selected dot-directories. |
+| Large monorepo | `grep`/LSP | MCP vector search is brute-force and warns above 50k symbols. |
+| Immediate raw context | `grep` | `grep -C` returns matching lines directly. |
+| Token efficiency for orientation | semantic-memory | Returns symbol metadata instead of raw match dumps. |
 
-## 3. Cross-cutting architecture work
+The main gap: `code_search` currently returns `file:lines + qual + kind + signature/doc`, not raw code context. To read the code, the LLM usually needs another `symbol` or `file_read` call. `grep` gives matching lines immediately.
 
-### 3.1 Add a freshness helper module
+## Priority P0 — highest impact
 
-Create `semantic_memory/freshness.py`.
+### P0.1 Add literal/regex text search
 
-Responsibilities:
+**Problem**
 
-- Given a DB connection and relative file path, return freshness state.
-- Read from `file.hash`, `file.mtime_ns`, `file.indexed_at`.
-- Compare stored `mtime_ns` with `os.stat(path).st_mtime_ns`.
-- Optionally verify content hash when mtime differs.
-- Return a dict such as:
+`code_search` cannot reliably answer exact text queries:
 
-```python
-{
-    "path": "semantic_memory/search.py",
-    "indexed": True,
-    "stale": False,
-    "reason": None,              # "mtime_changed", "hash_mismatch", "missing", "not_indexed"
-    "indexed_at": "2026-11-30T12:00:00Z",
-    "mtime_ns": 1764500000000000000,
-}
-```
+- exact string literal
+- config key
+- regex
+- comment text
+- YAML/JSON/INI/TSX/JSX strings
+- raw context lines
+- hidden or non-indexed files
 
-Read-only tools should not silently update DB metadata. Hash correction/mtime refresh belongs in `index_rebuild`.
+**Change**
 
-### 3.2 Add a shared SQL LIKE escaper
+Add a live text-search path inside the MCP server.
 
-**Status: done** (2026-12-01). Implemented in `search.py` as `like_escape`,
-`like_contains` and `like_prefix`, wired into `code_search.path`,
-`project_map.path`, the `symbol_by_name` prefix fallback and `file_map`; covered by
-`tests/test_like_filters.py`. The `topic:`/`file:`/`hash:` patterns are entirely
-literal constants with no user-supplied part, so they stay unescaped. `symbol.path`
-is wired too (Phase 3).
+Preferred design: add a new `text_search` tool.
 
-Current path filters use `LIKE "%value%"` with unescaped `%` and `_`. In SQLite, `_` is a single-character wildcard. This caused unrelated plugin files to match `semantic_memory/` filters.
-
-Add a helper, probably in `semantic_memory/search.py` or a small `sqlutil.py`:
-
-```python
-def like_contains(value):
-    escaped = value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return "%" + escaped + "%", "\\"
-```
-
-Use it for:
-
-- `code_search.path`
-- `project_map.path`
-- new `symbol.path`
-- `search.symbol_by_name` prefix fallback (`qual LIKE` / `name LIKE`)
-- facts topic filters in `facts.py`, including `meta` keys such as `topic:%`
-- any other substring filter built from user input
-
-For patterns with a fixed literal prefix or suffix, escape only the user-supplied part and concatenate the literal parts afterwards; do not pass the whole pattern through the escaper.
-
-### 3.3 Add tool result objects
-
-Refactor `mcp_server.call_tool()` so handlers first produce data, then a formatter renders text or JSON.
-
-Suggested shape:
-
-```python
-class ToolResult:
-    data: object
-    text: str
-```
-
-Phased approach:
-
-1. Add `ToolResult` with `text` generated by existing formatters.
-2. Convert code tools first.
-3. Convert facts tools.
-4. Add `format: "json"` after all major tools are converted.
-
-Do not change default text output in the same commit as schema expansion.
-
-## 4. Phase 1 — Index freshness and snapshot correctness
-
-**Status: done** (2026-11-30). Implemented in `freshness.py`, `codeindex.py`,
-`search.py`, `mcp_server.py`, CLI and bridge; covered by `tests/test_freshness.py`.
-
-### 4.1 Schema changes
-
-In `semantic_memory/db.py`:
-
-- Extend `file`:
-
-```sql
-ALTER TABLE file ADD COLUMN mtime_ns INTEGER;
-ALTER TABLE file ADD COLUMN indexed_at TEXT;
-```
-
-- Add meta keys written by `codeindex.index_root()`:
-
-```text
-index_head
-index_head_time
-```
-
-- Index databases carry `SCHEMA_VERSION` in `meta`; `db.connect()` discards and
-  recreates the disposable tables when the stored version does not match.
-
-### 4.2 Populate metadata during indexing
-
-In `semantic_memory/codeindex.py`:
-
-- `index_paths()` should record `mtime_ns` and `indexed_at` for every indexed file.
-- If hash matches but mtime differs, update `mtime_ns` only. This avoids permanent stale flags when content is unchanged.
-- `index_root()` should record git HEAD if available:
-
-```python
-git rev-parse HEAD
-```
-
-- If git is unavailable or the directory is not a repo, leave `index_head` unset. Do not fail indexing.
-
-### 4.3 Freshness in retrieval results
-
-Update these functions in `semantic_memory/search.py` to include freshness metadata:
-
-- `search_symbols`
-- `symbol_by_name`
-- `symbol_body`
-- `callers`
-- `callees`
-- `references`
-- `file_map`
-
-Use one stat/hash check per unique file per query, not per result row.
-
-In `mcp_server.py`:
-
-- `_fmt_symbol()` appends `[stale]` or `[snapshot: file changed]` when stale.
-- `file_outline`, `callers`, `callees`, and `references` include a compact stale marker.
-- JSON output later exposes the full freshness dict.
-
-Text output should stay concise:
-
-```text
-semantic_memory/search.py:270-294  search_symbols [function] [stale]
-    def search_symbols(con, query, k=8, ...)
-```
-
-### 4.4 Symbol miss diagnostics
-
-Current behavior:
-
-```text
-Symbol 'pointer_path_for_link' not found. Try code_search.
-```
-
-New behavior should distinguish cases:
-
-1. Exact/prefix match exists in DB: return it.
-2. Similar indexed symbols exist: return nearest names with scores.
-3. Likely unindexed source file exists: name the file and suggest reindexing.
-4. Nothing found on disk or index: say so plainly.
-
-Implementation:
-
-- In `search.py`, add:
-
-```python
-def symbol_candidates(con, name, k=5):
-    # exact, prefix, contains, bounded difflib.SequenceMatcher scores
-```
-
-- In `codeindex.py`, add:
-
-```python
-def live_name_candidates(root, name, limit=5):
-    # bounded scan of unindexed files whose path/basename matches name tokens
-```
-
-- Add caps:
-
-```text
-SEMANTIC_MEMORY_MISS_SCAN_FILES = 2000
-SEMANTIC_MEMORY_MISS_SCAN_BYTES = 200000
-```
-
-- Skip directories according to existing `SKIP_DIRS` / `ALLOW_DOT_DIRS`.
-
-Example output:
-
-```text
-Symbol 'pointer_path_for_link' is not in the index.
-Nearest indexed symbols:
-  pointer_path_for (score 0.82) semantic_memory/paths.py:44
-Likely unindexed file: dfm/src/pointer.rs
-Reindex it with: index_rebuild(path="dfm/src/pointer.rs")
-```
-
-### 4.5 Verification
-
-Tests to add:
-
-- indexed file unchanged → no stale marker;
-- file edited after indexing → stale marker;
-- file deleted → stale/missing marker;
-- symbol exists on disk but not index → miss message names file;
-- nonexistent symbol → no false unindexed-file claim;
-- an index database from an older schema is discarded and rebuilt without errors;
-- git HEAD absent → indexing succeeds.
-
-## 5. Phase 2 — Index location and worktree pollution
-
-**Status: done** (2026-11-30; cache-only since 2026-12-01). Implemented in
-`config.py`, CLI, `gc.py`, `init.py`, `uninstall.sh`, README/CHANGELOG; covered by
-`tests/test_index_location.py`. There is no legacy in-worktree fallback, migration
-command or `INDEX_DIR` alias: a fresh version only uses the XDG cache or an
-explicit override.
-
-### 5.1 Config changes
-
-In `semantic_memory/config.py`, add:
-
-```python
-def xdg_cache_home():
-    return os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-
-def index_dir(root):
-    explicit = os.environ.get("SEMANTIC_MEMORY_INDEX_DIR")
-    if explicit:
-        return explicit
-    key = sha256(os.path.abspath(root))[:16]
-    return os.path.join(xdg_cache_home(), "semantic-memory", key)
-```
-
-Use the XDG cache, not the state directory: the index is disposable and can be
-rebuilt or removed at any time without harming user data. Keep
-`SEMANTIC_MEMORY_DB` as the highest-priority override.
-
-`config.db_path()` calls `index_dir(root)` instead of reading a module-level
-constant. `SEMANTIC_MEMORY_DB` remains the highest-priority override. There is no
-`INDEX_DIR` alias and no fallback to `<root>/.indexes/`.
-
-### 5.2 Schema reset
-
-Index databases are disposable. `db.connect()` compares the stored
-`meta.schema_version` with `db.SCHEMA_VERSION`; on a mismatch it drops the index
-tables and recreates the current schema. Existing callers rebuild facts from
-`memory/*.md` and reindex code as usual. There is no migration command and no
-in-place schema upgrade.
-
-### 5.3 Init/uninstall behavior
-
-`init.py` reports the resolved database and cache locations. `--exclude-index` is
-gone because indexes are never written in the worktree. `uninstall.sh` removes the
-whole `$XDG_CACHE_HOME/semantic-memory/` cache unless `--keep-indexes`, and does not
-delete arbitrary `SEMANTIC_MEMORY_DB` or `SEMANTIC_MEMORY_INDEX_DIR` override paths.
-
-### 5.4 Consumer checklist
-
-- `config.index_dir()` and `config.db_path()` resolve the cache or explicit override;
-- `semantic_memory/cli.py` (`gc`) and `semantic_memory/gc.py` collect from the resolved directory;
-- `init.py` (`index_state`) and plugin init output report the resolved location;
-- `uninstall.sh` removes the XDG cache only;
-- README and CHANGELOG document the cache default and env overrides;
-- tests cover the cache default, env overrides, GC, schema reset and uninstall behavior.
-
-### 5.5 Verification
-
-Tests:
-
-- with no env override, a fresh project creates no `.indexes/` in cwd;
-- with `XDG_CACHE_HOME`, the DB is created under `XDG_CACHE_HOME/semantic-memory/<hash>/`;
-- explicit `SEMANTIC_MEMORY_INDEX_DIR` still wins;
-- an index database from an older schema is discarded and rebuilt;
-- uninstall removes `$XDG_CACHE_HOME/semantic-memory/`; GC finds the new location.
-
-## 6. Phase 3 — Token efficiency
-
-**Status: done** (2026-12-01). Implemented in `config.py`, `search.py`,
-`mcp_server.py` and the CLI; covered by `tests/test_token_efficiency.py`. MCP tool
-count is 14 (13 + `batch`); `format:"json"` and the richer stats remain Phase 6.
-
-### 6.1 Compact `symbol` by default
-
-Current schema:
-
-```json
-{"name": "string", "body": "boolean"}
-```
-
-New schema:
+Tool shape:
 
 ```json
 {
-  "name": "string",
-  "body": {"oneOf": [{"type": "boolean"}, {"type": "string", "enum": ["full"]}]},
-  "maxLines": "integer",
-  "lines": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
-  "path": "string"
-}
-```
-
-Behavior:
-
-- Default: header + signature + doc only.
-- `body: true` or `body: "full"`: request the indexed body explicitly.
-- `body: false`: no body.
-- `maxLines`: cap returned body lines.
-- `lines: [start, end]`: absolute file lines, clamped to the symbol's indexed range. When the file is stale, label the result `[snapshot]` and suggest `index_rebuild(path=...)` instead of presenting the lines as current.
-- If both `lines` and `maxLines` are provided, `lines` selects the range and `maxLines` caps it.
-- Multiple matches share one output budget, e.g. `SEMANTIC_MEMORY_SYMBOL_RESULT_MAX_LINES = 160`.
-
-Add the new `path` filter using the escaped LIKE helper.
-
-### 6.2 `code_search.compact`
-
-Add:
-
-```json
-{"compact": "boolean"}
-```
-
-Default false preserves current behavior.
-
-Compact output:
-
-```text
-semantic_memory/search.py:297-310  symbol_by_name [function] via=fts
-```
-
-Default remains header plus signature/doc line.
-
-### 6.3 `batch` tool
-
-Add tool:
-
-```json
-{
-  "name": "batch",
+  "name": "text_search",
+  "description": "Literal or regex search over live project files with line numbers and optional context.",
   "inputSchema": {
-    "type": "object",
-    "properties": {
-      "calls": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "name": {"type": "string"},
-            "arguments": {"type": "object"}
-          },
-          "required": ["name"]
-        }
-      },
-      "maxResultChars": {"type": "integer"}
-    },
-    "required": ["calls"]
+    "pattern": "string",
+    "literal": "boolean",
+    "regex": "boolean",
+    "path": "string",
+    "glob": "string",
+    "contextLines": "integer",
+    "maxMatches": "integer",
+    "maxBytes": "integer",
+    "includeHidden": "boolean",
+    "caseSensitive": "boolean",
+    "format": "text | json"
   }
 }
 ```
 
-Rules:
+Implementation requirements:
 
-- Maximum subcalls: 8.
-- Default `maxResultChars`: 20000.
-- No nested `batch`.
-- Each subcall catches its own error.
-- Deduplicate identical calls.
-- When used with `symbol`, default compact output applies.
-- JSON format later returns an array of named results.
+- Search live files, not the SQLite index.
+- Respect the same path safety rules as other tools.
+- Use line-number output: `file:line: text`.
+- Return optional context lines: `before` and `after`.
+- Cap total bytes and matches to avoid flooding the LLM.
+- Avoid binary files.
+- Keep behavior predictable: `literal` and `regex` should be explicit.
+- Skip large generated files, unless the user explicitly opts in.
 
-### 6.4 Verification
+Alternative if the MCP tool count must stay at 16:
 
-Tests:
+- Extend `code_search` with:
+  - `mode: "symbol" | "text"`
+  - `literal: boolean`
+  - `regex: boolean`
+  - `contextLines: integer`
+  - `glob: string`
 
-- default `symbol` emits no body;
-- `body: true` and `body: "full"` emit body;
-- `maxLines` and `lines` clamp correctly;
-- `symbol.path` filters correctly and escapes `_`;
-- `code_search.compact` emits one line per hit;
-- `batch` isolates errors, forbids recursion, and honors shared budget;
-- update MCP tool count assertion from 13 to 16 after facts tools are also added.
+This keeps tool count unchanged, but makes `code_search` harder to describe and less clean. A separate `text_search` tool is preferable.
 
-## 7. Phase 4 — Cleaner call graph
+**Acceptance criteria**
 
-**Status: done** (2026-12-01). Implemented in `codeparse.py` (`_call_target`,
-`_attribute_chain`, `_rust_arm_body`, `_enum_variant_lines`), `db.py` (additive
-`callee_qual`/`kind` columns), `codeindex.py` (`PARSER_GEN` stamp), `search.py`
-(`_sym_by`, `_callee_target`, `callees`, `callers`) and the MCP/CLI renderers.
-A bare callee is also matched by symbol name, so a method reached through a
-receiver variable (`store.load(...)`) resolves to `Store.load` rather than the
-call site; unresolved externals keep the call site.
+- Can find exact config keys such as `MIN_VECTOR_SIM`.
+- Can find regex patterns such as `def _reset_schema`.
+- Can find raw line context around matches.
+- Returns line numbers and truncated but useful results.
+- Does not depend on shell access or external `rg`.
+- Works for files not indexed by the symbol index, such as `.md`, `.toml`, `.ini`, `.yaml`, generated text files, and hidden files when requested.
 
-### 7.1 Callees with file and line
+### P0.2 Add small preview/snippet to `code_search`
 
-Change `search.callees()` to return:
+**Problem**
 
-```python
-[{"callee": "walk", "file": "semantic_memory/codeparse.py", "line": 173, "kind": "function"}]
-```
+`code_search` is token-efficient, but it often forces a second round trip:
 
-MCP output:
+1. LLM calls `code_search`.
+2. LLM sees `file:lines + qual + signature/doc`.
+3. LLM calls `symbol` or `file_read` to read the actual body.
 
-```text
-Calls:
-  semantic_memory/codeparse.py:173  walk [function]
-  semantic_memory/codeparse.py:202  visit [function]
-```
+This is useful for orientation, but weak for answer quality when syntax is needed.
 
-Kind is best-effort from `sym.kind` when a matching symbol is known.
+**Change**
 
-### 7.2 Better call extraction
+Add optional preview lines to `code_search`.
 
-Schema additions:
-
-```sql
-ALTER TABLE call ADD COLUMN callee_qual TEXT;
-ALTER TABLE call ADD COLUMN kind TEXT;
-```
-
-Parser changes in `codeparse.py`:
-
-- Python:
-  - preserve receiver chains where statically known: `SyncWalk.handle_symlink`;
-  - store both bare and qualified aliases;
-  - skip calls in comments/docstrings (already true for Python AST calls).
-- Generic languages:
-  - strip comments and strings before regex call scan;
-  - skip definition lines;
-  - skip enum/type variant constructor lines when they are not calls;
-  - add macro recognition for `name!(...)`;
-  - reduce duplicate call rows from `_qualify_nested`.
-
-Operational note:
-
-- Old noisy call rows persist because unchanged files are skipped by hash.
-- Bump a schema generation in `meta` when parser behavior changes.
-- Detect the old generation and force reparse on next `index_rebuild`.
-
-### 7.3 Qualified callee lookup
-
-`callers` should match either:
-
-```sql
-c.callee = ? OR c.callee_qual = ?
-```
-
-So `callers("SyncWalk.handle_symlink")` finds both `SyncWalk.handle_symlink(...)` and locally resolved `handle_symlink(...)` where available.
-
-### 7.4 Verification
-
-Tests using synthetic Rust/Python fixtures:
-
-- enum variants `Copy`, `Moved` are not calls;
-- comment text `given(place)` is not a call;
-- `SyncWalk.handle_symlink` resolves;
-- callees include `file:line`;
-- macro calls are recognized;
-- forced reindex clears old noisy rows.
-
-## 8. Phase 5 — Facts usability
-
-**Status: done** (2026-12-02). Implemented in `facts.py` (`parse_entries` gained
-`include_archive`, plus `topic_counts`, `list_facts`, `fact_ref` and a
-`known_topics` fix), `mcp_server.py` (`topics_list`, `facts_list`, the shared
-`_topic_hint` for `facts_search` and `facts_list` misses, the rewritten
-`facts_add` description) and `cli.py` (`topics`, `facts --list`, `--archived`).
-Topics stay runtime state: the static schema does not name any of them.
-
-### 8.1 `topics_list`
-
-Add MCP tool:
+Possible API:
 
 ```json
 {
-  "name": "topics_list",
-  "inputSchema": {
-    "type": "object",
-    "properties": {
-      "counts": {"type": "boolean"}
-    }
-  }
+  "previewLines": "integer",
+  "previewTopN": "integer"
 }
 ```
 
-Output text:
+Recommended behavior:
+
+- Default: no preview, to preserve the current token-efficient behavior.
+- Optional: preview the first 3–5 lines of the top 1–3 hits.
+- `compact` should disable previews.
+- JSON output should include a `preview` field per hit.
+
+If changing defaults, measure first: previews should not turn `code_search` into a grep dump.
+
+**Acceptance criteria**
+
+- The LLM can often answer a simple “how is this implemented?” question in one tool call.
+- Preview size remains bounded.
+- The default answer remains compact.
+- JSON output exposes the preview in structured form.
+
+### P0.3 Make stale results actionable
+
+**Problem**
+
+The MCP connection is long-lived. The index is built on first use, but files may change after that. Search results can be marked stale, but the LLM may not know what to do.
+
+Current behavior is close to correct, but weak in usability:
+
+- `[stale: file changed]` appears in symbol results.
+- JSON may include freshness metadata.
+- The LLM may still answer from stale code.
+
+**Change**
+
+Make stale handling explicit and actionable.
+
+Add to stale output:
 
 ```text
-Topics:
-  flow (18 facts)
-  plugin (9 facts)
-  state (4 facts)
+stale: file changed since index; call index_rebuild(path="...")
 ```
 
-Implementation uses `facts.known_topics()` and `facts.parse_entries()`.
-
-### 8.2 `facts_list`
-
-Add MCP tool:
+Also add structured fields:
 
 ```json
 {
-  "name": "facts_list",
-  "inputSchema": {
-    "type": "object",
-    "properties": {
-      "topics": {"type": "array", "items": {"type": "string"}},
-      "limit": {"type": "integer"},
-      "includeArchive": {"type": "boolean"}
-    }
-  }
+  "freshness": "stale",
+  "action": "index_rebuild",
+  "path": "file.py"
 }
 ```
 
-Behavior:
+Longer term, consider automatic single-file reindex for stale hits during read tools, but only after measuring latency and behavior.
 
-- Lists active bullets by default.
-- Archive entries only with `includeArchive: true`.
-- Superseded entries are included only if explicitly present in the requested file view; document this clearly.
-- Default limit: 50.
+**Acceptance criteria**
 
-### 8.3 Better empty `facts_search`
+- Stale search/symbol/reference/file-outline results include an explicit `index_rebuild` hint.
+- JSON output exposes freshness state.
+- Tests verify that stale files do not produce silent stale answers.
+- A changed file can be refreshed with `index_rebuild(path=...)` without restarting the MCP server.
 
-Replace:
+### P0.4 Improve search scoping, path filtering, and ranking
 
-```text
-No facts match the query.
-```
+**Problem**
 
-with:
+Literal queries can be crowded by tests, benchmarks, fixtures, and generated symbols. This hurts confidence when the implementation file is the intended answer.
 
-```text
-No facts match the query.
-Known topics: flow, plugin, state.
-Try facts_list(topics=["flow"]) or facts_add to record a new fact.
-```
+Current limitations:
 
-Respect `topic` and `excludeTopics` when choosing hints.
+- `path` is a substring filter.
+- Tests and benchmark symbols can outrank implementation files.
+- There is no source/test scope.
+- There is no glob filtering.
+- Results may contain too many near-duplicate symbols from the same file.
 
-### 8.4 Better `facts_add` help
+**Change**
 
-Update static tool description with conventions:
+Add optional scoping and ranking improvements.
 
-- one bullet = one fact;
-- optional `(YYYY-MM-DD)` prefix is added automatically;
-- topic becomes `memory/<topic>.md`;
-- unknown topics are auto-created;
-- duplicates are skipped unless `force: true`;
-- secrets are best-effort redacted.
-
-Do not try to inject current topics into the static MCP schema. Use `topics_list` and empty-search hints for runtime topic discovery.
-
-### 8.5 Verification
-
-Tests:
-
-- `topics_list` reflects current `memory/*.md`;
-- `facts_list(topics=[...])` filters correctly and omits archive by default;
-- empty `facts_search` includes bounded topic hints;
-- `facts_add` description contains conventions;
-- CLI parity commands added: `semantic-memory topics` and `semantic-memory facts --list`.
-
-## 9. Phase 6 — Structured output and richer stats
-
-**Status: done** (2026-12-02). Read tools return their structured `ToolResult.data`
-for `format: "json"`; `index_stats` reports the opened database path and sizes,
-stored git head metadata, indexed timestamps, and mtime-based stale/missing counts.
-MCP text stays byte-identical on a healthy index and appends only actionable
-`freshness:` / `unindexed:` lines; JSON and the CLI carry the full record.
-
-### 9.1 `format: "json"`
-
-Add to tools once handlers return `ToolResult.data`:
-
-```json
-{"format": {"type": "string", "enum": ["text", "json"], "default": "text"}}
-```
-
-Start with:
-
-- `code_search`
-- `symbol`
-- `callers`
-- `callees`
-- `references`
-- `file_outline`
-- `project_map`
-- `facts_search`
-- `facts_list`
-- `topics_list`
-- `index_stats`
-- `batch`
-
-JSON is returned as serialized JSON in the existing text content block:
-
-```json
-{"content":[{"type":"text","text":"{\"...\": ...}"}]}
-```
-
-Later, if client support is verified, add MCP `structuredContent`.
-
-### 9.2 Richer `index_stats`
-
-Extend `search.stats()` and MCP/CLI output with:
-
-```text
-dbPath
-dbBytes
-walBytes
-shmBytes
-indexHead
-indexHeadTime
-oldestIndexedAt
-newestIndexedAt
-staleFiles
-missingFiles
-unindexedFiles
-unindexedPaths
-```
-
-Add optional args:
+Possible API:
 
 ```json
 {
-  "freshness": {"type": "boolean", "default": true},
-  "deep": {"type": "boolean", "default": false}
+  "scope": "source | tests | all",
+  "glob": "src/**/*.py",
+  "excludeGlob": "tests/**",
+  "dedupe": "boolean"
 }
 ```
 
-Definitions:
+Recommended default:
 
-- default `freshness: true` checks indexed files via stored mtime only;
-- `deep: true` walks the tree to detect new/unindexed files and adds
-  `unindexedFiles` plus sorted `unindexedPaths` (capped at 50);
-- `freshness: false` returns null `staleFiles` / `missingFiles`; `deep: false`
-  returns null unindexed fields, so "not checked" is never reported as zero;
-- `indexHead` comes from stored meta, not a live git subprocess;
-- index size includes `.db`, `-wal`, and `-shm` when present.
+- Keep current default behavior initially to avoid surprising users.
+- Add optional `scope` and `glob`.
+- Deprioritize obvious test/bench/fixture paths in default ranking, but keep them visible when explicitly requested.
+- Diversify top results across files.
+- Prefer implementation files over tests for the same symbol name when confidence is comparable.
 
-### 9.3 Verification
+**Acceptance criteria**
 
-Tests:
+- A query for a production function does not return only test helpers.
+- `glob` filters behave predictably.
+- `scope: "tests"` can intentionally search tests.
+- Results are deduplicated enough to remain readable.
+- Existing exact-token behavior remains intact.
 
-- text output stays byte-identical on a healthy index and appends only actionable
-  `freshness:` / `unindexed:` lines;
-- JSON output parses and includes the full stats record;
-- stats includes index size;
-- stale file count changes after a content edit; an mtime-only touch is reported stale as a conservative false positive;
-- `deep: true` reports unindexed files and paths;
-- no git subprocess is required for normal stats.
+## Priority P1 — important after P0
 
-## 10. Documentation
+### P1.1 Expand coverage beyond code symbols
 
-### README
+**Problem**
 
-Update sections for:
+The symbol index intentionally searches code symbols, but LLMs often ask about project files that are not symbol-indexed:
 
-- index storage and schema reset;
-- freshness/stale markers;
-- compact symbol/call output;
-- new tools: `batch`, `facts_list`, `topics_list`;
-- `format:"json"`;
-- richer stats.
+- config files
+- markdown
+- YAML/JSON
+- TOML
+- shell scripts
+- generated files
+- hidden directories
+- plugin files
 
-Keep the existing settings documentation focused; do not mix retrieval-recall discussion into settings docs.
+**Change**
 
-### CHANGELOG
+Use `text_search` as the coverage layer for non-symbol files.
 
-Add entries grouped by:
+Also consider configurable index coverage:
 
-- correctness;
-- storage;
-- token efficiency;
-- call graph;
-- facts;
-- output/stats.
+- include/exclude patterns
+- optional hidden directories
+- additional extensions
+- ignore rules that match the user’s expectations
 
-### Tool count
+But do not turn the symbol index into a full filesystem index. Keep symbol indexing narrow and text search broad.
 
-MCP tool count changes from 13 to 16:
+**Acceptance criteria**
 
-- add `batch`;
-- add `facts_list`;
-- add `topics_list`.
+- Config and docs queries are handled by text search, not symbol search.
+- Hidden directories are searchable when explicitly requested.
+- The symbol index remains focused on source symbols.
+- Coverage behavior is documented and predictable.
 
-Update tests and README accordingly.
+### P1.2 Clarify tool descriptions and limits
 
-### Config/env additions
+**Problem**
 
-Document:
+Tool descriptions can overpromise:
 
-```text
-SEMANTIC_MEMORY_MISS_SCAN_FILES
-SEMANTIC_MEMORY_MISS_SCAN_BYTES
-SEMANTIC_MEMORY_SYMBOL_RESULT_MAX_LINES
-```
+- `references` sounds like arbitrary text occurrence, but it is symbol-reference search.
+- `code_search` sounds like general search, but it is symbol-level search.
+- `project_map` only reports indexed files.
+- Empty results may be due to stale index, unsupported file type, hidden path, or relevance floor.
 
-Existing env vars remain supported:
+**Change**
 
-```text
-SEMANTIC_MEMORY_DB
-SEMANTIC_MEMORY_INDEX_DIR
-SEMANTIC_MEMORY_MEMORY_DIR
-```
+Update tool descriptions so the LLM knows when to use grep/text search instead of symbol search.
 
-## 11. Suggested commit sequence
+Suggested wording:
 
-1. **Freshness schema and helper**
-   - DB columns, schema version, freshness helper, indexing metadata.
+- `code_search`: “Use for finding symbols by name, behavior, or paraphrase. Not for exact literals or regex; use text_search/grep.”
+- `references`: “Where indexed symbol references appear. For arbitrary text occurrence, use text_search/grep.”
+- `file_outline`: “Structure of an indexed file. Unindexed files may return no outline.”
+- `project_map`: “Indexed files only. Hidden and unsupported files are omitted.”
+- `index_stats`: “Use to check index freshness before trusting symbol results.”
 
-2. **Freshness-aware output**
-   - stale markers, snapshot labeling, symbol miss diagnostics.
+**Acceptance criteria**
 
-3. **Index relocation**
-   - XDG cache default, env overrides, init reporting, uninstall cache cleanup.
+- Tool descriptions clearly separate symbol search, reference search, text search, memory search, and freshness.
+- LLMs can choose the correct tool from descriptions alone.
+- README and CHANGELOG reflect the same behavior.
 
-4. **Compact symbol and path filter**
-   - schema, formatter, docs, tests.
+### P1.2 Add better freshness UX for long-lived MCP servers
 
-5. **Code_search compact and batch**
-   - shared budget, error isolation, tests.
+**Problem**
 
-6. **Callee output and parser hardening**
-   - file:line, call schema fields, forced reparse generation.
+The MCP server may keep a SQLite connection for the lifetime of the harness session. If files change during a session, symbol answers can be stale unless `index_rebuild` is called.
 
-7. **Facts tools**
-   - topics_list, facts_list, empty-search hints, CLI parity.
+The plugin reindexes after edits, but the MCP server itself does not necessarily refresh on every request.
 
-8. **Structured output foundation**
-   - ToolResult refactor, format argument, JSON tests.
+**Change**
 
-9. **Richer stats**
-   - size/freshness/git-head fields.
+Consider one of these approaches:
 
-10. **Docs/release pass**
-    - README, CHANGELOG, tool count, storage notes.
+1. Explicit hint in stale results, from P0.3.
+2. Lazy single-file reindex when a stale hit is requested.
+3. Reindex changed files on selected read tools.
+4. Optional watcher or periodic refresh.
+5. Reindex before answer if the file changed and the request budget allows it.
 
-## 12. Acceptance criteria
+Recommended first step: implement explicit hints, then measure whether automatic refresh is needed.
 
-The feature work is complete when:
+**Acceptance criteria**
 
-- an uncommitted edit causes affected symbol results to be marked stale or snapshot-based;
-- a symbol miss can distinguish “not indexed” from “does not exist” and name likely files;
-- a fresh project no longer creates `.indexes/` in the worktree by default;
-- all path resolution uses `index_dir(root)` / `db_path(root)`, with no module-level `INDEX_DIR` constant;
-- an index database from another schema is discarded and rebuilt from `memory/*.md` and source;
-- `symbol` no longer returns full bodies by default;
-- `symbol` supports `body:"full"`, `lines`, `maxLines`, and `path`;
-- `callees` includes `file:line`;
-- enum variants/comments no longer appear as calls in synthetic regression tests;
-- `facts_search` with no hits lists known topics;
-- `batch`, `facts_list`, and `topics_list` are exposed and tested;
-- `format:"json"` returns parseable output for major tools;
-- `index_stats` reports index size and stale/missing file counts;
-- text-mode output matches the documented format for the fresh schema.
+- Stale results are not silently treated as fresh.
+- Freshness state is visible to the LLM.
+- Refreshing changed files is cheap and reliable.
+- Large repositories do not trigger full-tree rescans unless necessary.
 
-## 13. Main risks and mitigations
+### P1.3 Reduce vector-search cost
 
-| Risk | Mitigation |
-|---|---|
-| Freshness checks become expensive | mtime first, hash only when needed, one check per unique file per query. |
-| Old index schema breaks queries | schema version check discards and recreates disposable tables. |
-| XDG cache move leaves stale data | cache-only index; GC removes orphaned databases and rebuilding regenerates them. |
-| LIKE escaper misses a query path | cover symbol names and facts topics too; test patterns with `_`/`%` in names as well as paths. |
-| Parser changes leave stale call rows | bump parser generation in meta and force reparse. |
-| Text/JSON formatters drift | single `ToolResult.data` source. |
-| Path filters broaden due SQL wildcards | central LIKE escaper and tests with `_`/`%` in paths. |
-| Tool count/schema changes break clients | keep text default, document new tools, update tests. |
-| Miss diagnostics scan too much | bounded file/byte caps using config env vars. |
+**Problem**
+
+`search_symbols` currently runs the vector branch even when FTS already has strong results. On large repositories, this is expensive because vector similarity is brute-force.
+
+**Change**
+
+Make vector search smarter:
+
+- Use FTS first when the query has strong exact token matches.
+- Use vectors to rerank FTS candidates instead of scanning all embeddings.
+- Use vectors only when FTS results are weak or fewer than requested.
+- Add a `fast` mode.
+- Consider ANN/indexed vector search eventually, such as `sqlite-vec` or another backend.
+
+**Acceptance criteria**
+
+- Common exact queries remain fast.
+- Paraphrase queries still benefit from vector search.
+- Large repositories do not repeatedly scan all vectors for simple exact queries.
+- Recall and latency measurements improve without sacrificing answer quality.
+
+## Priority P2 — longer-term improvements
+
+### P2.1 Improve non-Python parsing
+
+**Problem**
+
+Python parsing is precise via AST. Non-Python languages use heuristic brace/definition-line parsing. This produces approximate symbols and call edges.
+
+**Change**
+
+Add optional tree-sitter support for:
+
+- TypeScript/JavaScript
+- Go
+- Rust
+- Java/Kotlin
+- C/C++
+- Ruby
+- PHP
+
+This would improve:
+
+- symbol extraction
+- references
+- callers/callees
+- file outlines
+- search ranking
+
+**Acceptance criteria**
+
+- Python behavior remains unchanged.
+- Non-Python symbols become more accurate.
+- Optional dependency behavior is clear when tree-sitter is unavailable.
+- Call graph quality improves on fixtures.
+
+### P2.2 Expand benchmarks against grep
+
+**Problem**
+
+Current quality gates measure symbol recall, facts precision, latency, and some head-to-head comparisons. They do not fully measure the actual coding-agent workflows where grep wins.
+
+**Change**
+
+Add benchmark cases for:
+
+- exact string search
+- regex search
+- config keys
+- YAML/JSON/TOML files
+- markdown memory files
+- hidden directories
+- stale indexes
+- large fixtures
+- test/bench crowding
+- token budget per query
+- number of tool calls needed to answer
+- answer quality, not only retrieval recall
+
+**Acceptance criteria**
+
+- Benchmark reports both MCP and grep results for the same task set.
+- Metrics include recall@k, MRR, token count, latency, false positives, and stale-answer rate.
+- CI can catch regressions in grep-equivalent tasks.
+- Improvement decisions are based on measurable task outcomes.
+
+### P2.3 Make large-index scalability explicit
+
+**Problem**
+
+The vector table currently holds embeddings in SQLite and brute-force scans them. It warns above 50k symbols, but the warning alone does not solve the problem.
+
+**Change**
+
+Add one or more of:
+
+- ANN index for embeddings
+- SQLite extension for vector similarity
+- vector-search fallback mode without embeddings
+- lazy embedding for top candidates
+- chunked embedding cache
+- better memory caps and eviction
+- incremental embedding updates
+
+**Acceptance criteria**
+
+- Repositories above 50k symbols remain usable.
+- Memory usage is bounded.
+- Vector-search latency improves.
+- Users receive clear guidance when embedding search is disabled or degraded.
+
+### P2.4 Improve project memory usefulness
+
+**Problem**
+
+Facts are valuable, but code search and memory search are separate. LLMs often need both when working on an issue: “what did we decide?” plus “where is the implementation?”
+
+**Change**
+
+Consider:
+
+- combined `batch` presets for facts + code search
+- a `recall` tool that searches facts and code together
+- better topic extraction from current context
+- stronger linking between facts and files/symbols
+- facts search returning source file references where useful
+
+Be careful not to mix facts and code in one ranked list unless the answer format remains clear.
+
+**Acceptance criteria**
+
+- `batch` can answer “where is it and why did we decide this?” in fewer calls.
+- Facts do not pollute code search rankings.
+- JSON output separates facts from code hits cleanly.
+- Memory tooling remains useful without requiring exact keyword memory.
+
+## Implementation order
+
+1. Add `text_search`, or extend `code_search` with literal/regex mode.
+2. Add preview/snippet support to `code_search`.
+3. Add actionable stale hints and freshness fields.
+4. Add path glob/scoping and better ranking diversity.
+5. Update tool descriptions, README, and CHANGELOG.
+6. Expand benchmark suite with grep-equivalent tasks.
+7. Reduce vector-search cost.
+8. Improve coverage for hidden and non-code files.
+9. Improve non-Python parsing if dependencies allow.
+10. Improve large-scale vector scalability.
+
+## Non-goals
+
+- Do not replace `grep`.
+- Do not replace LSP for precise navigation/refactoring.
+- Do not index binary files by default.
+- Do not search all files as symbols.
+- Do not remove freshness markers without making stale behavior actionable.
+- Do not make `code_search` return full bodies by default.
+- Do not force large repositories to embed every symbol before search works.
+
+## Success metrics
+
+The improvements should reduce tool-call churn and improve answer quality:
+
+- Fewer follow-up `symbol` calls after `code_search`.
+- Fewer cases where the LLM falls back to `grep` for symbol-search tasks.
+- Better handling of exact literals, regexes, and config keys.
+- Lower false confidence from stale or unsupported results.
+- Lower latency on large repositories.
+- Clearer tool selection from descriptions alone.
+- Benchmarks that measure answer quality, token cost, and stale-answer rate.
