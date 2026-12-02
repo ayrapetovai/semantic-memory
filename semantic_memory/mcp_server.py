@@ -20,7 +20,7 @@ SERVER = {"name": "semantic-memory", "version": "1.0.0"}
 
 # Read tools answer the same data twice: rendered text is what an LLM reads, and
 # "json" hands the same answer to code. Write tools stay text-only.
-_FORMAT = {"type": "string", "enum": ["text", "json"],
+_FORMAT = {"type": "string", "enum": ["text", "json"], "default": "text",
            "description": "\"json\" returns the structured answer instead of text."}
 
 TOOLS = [
@@ -175,8 +175,15 @@ TOOLS = [
          "path": {"type": "string", "description": "File or directory for a partial rebuild."},
          "force": {"type": "boolean", "description": "Full rebuild, including embeddings."}}}},
     {"name": "index_stats",
-     "description": "Index state: number of facts, files, symbols, calls and languages.",
-     "inputSchema": {"type": "object", "properties": {"format": _FORMAT}}},
+     "description": "Index state: counts, database size, stored head/time, and optional "
+                    "freshness/deep checks.",
+     "inputSchema": {"type": "object", "properties": {
+         "freshness": {"type": "boolean", "default": True,
+                       "description": "Check indexed files for stale or missing changes "
+                                      "(default true)."},
+         "deep": {"type": "boolean", "default": False,
+                  "description": "Walk the tree for files not in the index (default false)."},
+         "format": _FORMAT}}},
 ]
 
 
@@ -672,24 +679,25 @@ def _h_index_rebuild(con, args):
 
 
 def _h_index_stats(con, args):
-    st = search.stats(con)
-    warnings = []
-    if st["symbols"] > config.ANN_WARN:
-        warnings.append("warning: %d symbols; vector search is a brute-force scan; "
-                        "scope the index or use exact-token search" % st["symbols"])
-    if st["vector_symbols"] != st["vector_total"]:
-        warnings.append("warning: %s of %s symbols have no vector, so they are "
-                        "invisible to meaning search; run index_rebuild with "
-                        "embeddings available"
-                        % (st["vector_symbols"], st["vector_total"]))
-    return ToolResult(dict(st, warnings=warnings),
-                      "semantic-memory index\n  root: %s\n  files: %d\n  symbols: %d\n"
-                      "  calls: %d\n  languages: %s\n  embeddings: %s · %s symbols "
-                      "with a vector%s" % (
-                          st["root"], st["files"], st["symbols"], st["calls"],
-                          ", ".join("%s:%d" % (k, v) for k, v in st["languages"].items()),
-                          "on" if st["embedded"] else "off", st["vector_coverage"],
-                          "".join("\n  " + w for w in warnings)))
+    st = search.stats(con, freshness=args.get("freshness") is not False,
+                      deep=bool(args.get("deep", False)))
+    warnings = search.stats_warnings(st)
+    text = ("semantic-memory index\n  root: %s\n  files: %d\n  symbols: %d\n"
+            "  calls: %d\n  languages: %s\n  embeddings: %s · %s symbols "
+            "with a vector%s" % (
+                st["root"], st["files"], st["symbols"], st["calls"],
+                ", ".join("%s:%d" % (k, v) for k, v in st["languages"].items()),
+                "on" if st["embedded"] else "off", st["vector_coverage"],
+                "".join("\n  " + w for w in warnings)))
+    extra = []
+    if st["staleFiles"] or st["missingFiles"]:
+        extra.append("  freshness: %d stale · %d missing"
+                     % (st["staleFiles"], st["missingFiles"]))
+    if st["unindexedFiles"]:
+        extra.append("  unindexed: %d file(s)" % st["unindexedFiles"])
+    if extra:
+        text += "\n" + "\n".join(extra)
+    return ToolResult(dict(st, warnings=warnings), text)
 
 
 def _h_batch(con, args):
@@ -787,7 +795,9 @@ HANDLERS = {
 def call_tool(con, name, args):
     args, error = _normalize_args(args)
     if error:
-        return error
+        # keep text mode byte-compatible, but a JSON client must not have to
+        # parse a bare error string as JSON
+        return ToolResult({"error": error}, error).render(args.get("format"))
     return _dispatch(con, name, args).render(args.get("format"))
 
 

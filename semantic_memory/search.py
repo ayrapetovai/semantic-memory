@@ -10,9 +10,10 @@ import os
 import re
 import sqlite3
 
-from . import codeparse, config, db, embed, freshness
+from . import codeindex, codeparse, config, db, embed, freshness as fresh
 
 TOKEN_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9_]+")
+UNINDEXED_PATHS_MAX = 50
 
 
 def query_tokens(query):
@@ -30,7 +31,7 @@ def _annotate(con, rows, key="file"):
         path = row.get(key)
         if path:
             if path not in states:
-                states[path] = freshness.file_state(con, root, path)
+                states[path] = fresh.file_state(con, root, path)
             row["freshness"] = states[path]
     return rows
 
@@ -485,7 +486,30 @@ def file_map(con, path_filter=None, limit=40):
         for r in rows], key="path")
 
 
-def stats(con):
+def _db_main_path(con):
+    """Absolute path of the opened main database, or None for :memory:."""
+    for _seq, name, path in con.execute("PRAGMA database_list"):
+        if name == "main":
+            return os.path.abspath(path) if path else None
+    return None
+
+
+def _file_size(path):
+    if not path:
+        return 0
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return 0
+
+
+def _unindexed_files(con, root):
+    indexed = {path for (path,) in con.execute("SELECT path FROM file")}
+    live = {codeindex.rel(path, root) for path in codeindex.iter_code(root)}
+    return sorted(live - indexed)
+
+
+def stats(con, freshness=True, deep=False):
     facts = con.execute("SELECT COUNT(*) FROM fact").fetchone()[0]
     syms = con.execute("SELECT COUNT(*) FROM sym").fetchone()[0]
     vecs = con.execute("SELECT COUNT(*) FROM sym_vec").fetchone()[0]
@@ -493,6 +517,15 @@ def stats(con):
     calls = con.execute("SELECT COUNT(*) FROM call").fetchone()[0]
     by_lang = con.execute(
         "SELECT lang, COUNT(*) FROM file GROUP BY lang ORDER BY 2 DESC").fetchall()
+    root = db.meta_get(con, "root")
+    db_path = _db_main_path(con)
+    if freshness:
+        counts = fresh.summarize(con, root)
+    else:
+        counts = {"staleFiles": None, "missingFiles": None}
+    unindexed = _unindexed_files(con, root) if deep and root else None
+    oldest, newest = con.execute(
+        "SELECT MIN(indexed_at), MAX(indexed_at) FROM file").fetchone()
     return {"facts": facts, "symbols": syms, "files": files, "calls": calls,
             "languages": {lang: n for lang, n in by_lang},
             # coverage, not availability: the model can be installed while the
@@ -500,4 +533,31 @@ def stats(con):
             "embedded": db.meta_get(con, "embedded") == "1",
             "vector_symbols": vecs, "vector_total": syms,
             "vector_coverage": "%d/%d" % (vecs, syms),
-            "root": db.meta_get(con, "root")}
+            "root": root,
+            "dbPath": db_path,
+            "dbBytes": _file_size(db_path),
+            "walBytes": _file_size(db_path + "-wal") if db_path else 0,
+            "shmBytes": _file_size(db_path + "-shm") if db_path else 0,
+            "indexHead": db.meta_get(con, "index_head"),
+            "indexHeadTime": db.meta_get(con, "index_head_time"),
+            "oldestIndexedAt": oldest,
+            "newestIndexedAt": newest,
+            "staleFiles": counts["staleFiles"],
+            "missingFiles": counts["missingFiles"],
+            "unindexedFiles": len(unindexed) if unindexed is not None else None,
+            "unindexedPaths": (unindexed[:UNINDEXED_PATHS_MAX]
+                               if unindexed is not None else None)}
+
+
+def stats_warnings(st):
+    """Actionable index warnings shared by the MCP text and the CLI."""
+    warnings = []
+    if st["symbols"] > config.ANN_WARN:
+        warnings.append("warning: %d symbols; vector search is a brute-force scan; "
+                        "scope the index or use exact-token search" % st["symbols"])
+    if st["vector_symbols"] != st["vector_total"]:
+        warnings.append("warning: %s of %s symbols have no vector, so they are "
+                        "invisible to meaning search; run index_rebuild with "
+                        "embeddings available"
+                        % (st["vector_symbols"], st["vector_total"]))
+    return warnings

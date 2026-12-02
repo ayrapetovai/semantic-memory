@@ -490,7 +490,14 @@ CLI. `minSim` is the vector-only floor (default `0.45`, env
 `SEMANTIC_MEMORY_MIN_SIM`): hits below it are dropped before fusion, while
 exact-token hits always survive, so raising it filters the vector branch only.
 `index_stats` reports embedding coverage as integers (`N/N symbols with a
-vector`). `code_search`'s `path`, `file_read` and `index_rebuild` reject paths
+vector`), the opened database path and `.db`/`-wal`/`-shm` sizes, stored git head
+and indexed timestamps, and — with the default `freshness: true` — stale/missing
+indexed file counts based on mtime alone. `deep: true` walks the tree and adds
+unindexed files plus sorted paths (capped at 50); `freshness: false` skips the
+stat calls. The JSON view carries the full record; text stays compact and appends
+`freshness:` / `unindexed:` only when something is actionable. The CLI prints the
+full record with `semantic-memory stats [--deep] [--no-freshness]`.
+`code_search`'s `path`, `file_read` and `index_rebuild` reject paths
 that escape the project root. Filters match literal substrings — `_`, `%` and
 `\` are escaped as SQL LIKE wildcards, so `--path semantic_memory/` cannot reach
 `semanticXmemory/`.

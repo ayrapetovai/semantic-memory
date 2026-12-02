@@ -59,6 +59,30 @@ class CliTest(unittest.TestCase):
         self.assertEqual(1, missing.returncode)
         self.assertIn("beta.py", missing.stdout)
 
+    def test_stats_reports_disk_freshness_and_deep(self):
+        project = os.path.join(self.tmp, "project")
+        os.makedirs(project, exist_ok=True)
+        with open(os.path.join(project, "one.py"), "w", encoding="utf-8") as f:
+            f.write("def one():\n    return 1\n")
+        self.run_cli("index", "--root", project)
+
+        result = self.run_cli("stats", "--root", project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("db: ", result.stdout)
+        self.assertIn("freshness: 0 stale · 0 missing", result.stdout)
+        self.assertIn("unindexed: not checked", result.stdout)
+
+        with open(os.path.join(project, "two.py"), "w", encoding="utf-8") as f:
+            f.write("def two():\n    return 2\n")
+        deep = self.run_cli("stats", "--deep", "--root", project)
+        self.assertEqual(0, deep.returncode, deep.stderr)
+        self.assertIn("unindexed: 1 file(s)", deep.stdout)
+        self.assertIn("two.py", deep.stdout)
+
+        skipped = self.run_cli("stats", "--no-freshness", "--root", project)
+        self.assertEqual(0, skipped.returncode, skipped.stderr)
+        self.assertIn("freshness: not checked", skipped.stdout)
+
     def test_index_rejects_escaping_path(self):
         project = os.path.join(self.tmp, "project")
         os.makedirs(project, exist_ok=True)

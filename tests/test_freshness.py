@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
@@ -204,6 +205,58 @@ class FreshnessTest(unittest.TestCase):
         self.index_root()
         self.assertEqual(head, db.meta_get(self.con, "index_head"))
         self.assertIsNotNone(db.meta_get(self.con, "index_head_time"))
+
+    def test_index_stats_reports_db_and_index_metadata(self):
+        write(self.root, "src/one.py", "def one():\n    return 1\n")
+        write(self.root, "src/two.py", "def two():\n    return 2\n")
+        self.index_root()
+
+        with mock.patch("subprocess.run", side_effect=AssertionError("git called")):
+            st = search.stats(self.con)
+        self.assertEqual(self.root, st["root"])
+        self.assertEqual(os.path.abspath(os.path.join(self.root, "index.db")),
+                         st["dbPath"])
+        self.assertGreater(st["dbBytes"], 0)
+        for key in ("dbBytes", "walBytes", "shmBytes"):
+            self.assertIsInstance(st[key], int)
+        self.assertIsNone(st["indexHead"])
+        self.assertIsNone(st["indexHeadTime"])
+        self.assertIsNotNone(st["oldestIndexedAt"])
+        self.assertIsNotNone(st["newestIndexedAt"])
+        self.assertEqual(0, st["staleFiles"])
+        self.assertEqual(0, st["missingFiles"])
+        self.assertIsNone(st["unindexedFiles"])
+        self.assertIsNone(st["unindexedPaths"])
+
+    def test_index_stats_stale_missing_skipped_and_deep(self):
+        one = write(self.root, "src/one.py", "def one():\n    return 1\n")
+        two = write(self.root, "src/two.py", "def two():\n    return 2\n")
+        self.index_root()
+        bump_mtime(one)
+        os.remove(two)
+
+        st = search.stats(self.con)
+        self.assertEqual(1, st["staleFiles"])
+        self.assertEqual(1, st["missingFiles"])
+        text = mcp_server.call_tool(self.con, "index_stats", {})
+        self.assertIn("freshness: 1 stale · 1 missing", text)
+
+        skipped = search.stats(self.con, freshness=False)
+        self.assertIsNone(skipped["staleFiles"])
+        self.assertIsNone(skipped["missingFiles"])
+        text = mcp_server.call_tool(self.con, "index_stats", {"freshness": False})
+        self.assertNotIn("freshness:", text)
+
+        write(self.root, "src/new.py", "def new():\n    return 3\n")
+        shallow = search.stats(self.con, deep=False)
+        self.assertIsNone(shallow["unindexedFiles"])
+        self.assertIsNone(shallow["unindexedPaths"])
+        with mock.patch("subprocess.run", side_effect=AssertionError("git called")):
+            deep = search.stats(self.con, deep=True)
+        self.assertEqual(1, deep["unindexedFiles"])
+        self.assertEqual(["src/new.py"], deep["unindexedPaths"])
+        text = mcp_server.call_tool(self.con, "index_stats", {"deep": True})
+        self.assertIn("unindexed: 1 file(s)", text)
 
     def test_one_stat_per_unique_file_per_query(self):
         write(self.root, "src/pair.py",

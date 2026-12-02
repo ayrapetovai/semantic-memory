@@ -66,8 +66,15 @@
 - **JSON answers**: every read tool accepts `format: "json"`, which returns the
   structured data its text view is rendered from instead of rendered text — the
   two views cannot drift, because the handlers produce both from one `ToolResult`.
-  Write tools stay text-only. `index_stats` now reports `warnings` (a brute-force
-  vector scan above 50k symbols, symbols without a vector) in both views.
+  Argument-validation errors are JSON too (`{"error": "..."}`) when JSON was
+  requested. Write tools stay text-only. `index_stats` now reports `warnings` (a brute-force
+  vector scan above 50k symbols, symbols without a vector) in both views. It also
+  reports the opened DB path and byte sizes, stored git head/time, oldest/newest
+  indexed timestamps, and mtime-based stale/missing counts (default
+  `freshness: true`); `deep: true` adds unindexed file counts and sorted paths
+  (capped at 50). JSON carries the full record, while text keeps its old output
+  and appends only actionable `freshness:` / `unindexed:` lines. CLI
+  `stats [--deep] [--no-freshness]` prints the full record.
 
 ## 0.2.0 — 2026-11-23
 

@@ -13,22 +13,11 @@ from . import config
 _stat = os.stat
 
 
-def file_state(con, root, rel_path):
-    """Freshness of one indexed file, as a plain dict.
-
-    `stale` is True when the file changed or disappeared after indexing, False when
-    the stored mtime matches, and None when an old database has no mtime metadata.
-    """
-    row = con.execute(
-        "SELECT mtime_ns, indexed_at FROM file WHERE path = ?",
-        (rel_path,)).fetchone()
-    state = {"path": rel_path, "indexed": row is not None, "stale": True,
-             "reason": "not_indexed",
-             "indexed_at": row[1] if row else None,
-             "mtime_ns": row[0] if row else None, "disk_mtime_ns": None}
-    if not row:
-        return state
-
+def _state(root, rel_path, mtime_ns, indexed_at=None):
+    """Compare one stored file row with disk; shared by file_state and summarize."""
+    state = {"path": rel_path, "indexed": True, "stale": True, "reason": None,
+             "indexed_at": indexed_at, "mtime_ns": mtime_ns,
+             "disk_mtime_ns": None}
     full = config.safe_path(root, rel_path)
     if full is None:
         state["reason"] = "unreadable"
@@ -44,11 +33,45 @@ def file_state(con, root, rel_path):
         return state
 
     state.update(stale=False, reason=None)
-    if row[0] is None:
+    if mtime_ns is None:
         state.update(stale=None, reason="metadata_unknown")
-    elif st.st_mtime_ns != row[0]:
+    elif st.st_mtime_ns != mtime_ns:
         state.update(stale=True, reason="mtime_changed")
     return state
+
+
+def file_state(con, root, rel_path):
+    """Freshness of one indexed file, as a plain dict.
+
+    `stale` is True when the file changed or disappeared after indexing, False when
+    the stored mtime matches, and None when an old database has no mtime metadata.
+    """
+    row = con.execute(
+        "SELECT mtime_ns, indexed_at FROM file WHERE path = ?",
+        (rel_path,)).fetchone()
+    if not row:
+        return {"path": rel_path, "indexed": False, "stale": True,
+                "reason": "not_indexed", "indexed_at": None,
+                "mtime_ns": None, "disk_mtime_ns": None}
+    return _state(root, rel_path, row[0], row[1])
+
+
+def summarize(con, root):
+    """Count indexed files that changed or disappeared since indexing.
+
+    One query plus one stat per file, no hashing. Rows written before the mtime
+    metadata existed are unknown, not stale; an unreadable path counts as stale.
+    """
+    if not root:
+        return {"staleFiles": None, "missingFiles": None}
+    stale = missing = 0
+    for rel_path, mtime_ns in con.execute("SELECT path, mtime_ns FROM file"):
+        state = _state(root, rel_path, mtime_ns)
+        if state["reason"] == "missing":
+            missing += 1
+        elif state["stale"] is True:
+            stale += 1
+    return {"staleFiles": stale, "missingFiles": missing}
 
 
 def marker(state):

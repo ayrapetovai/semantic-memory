@@ -56,6 +56,10 @@ def main(argv=None):
     parser.add_argument("--apply", action="store_true", help="lint: remove exact duplicates")
     parser.add_argument("--days", type=int, default=None, help="gc: delete index files older than N days")
     parser.add_argument("--dry-run", action="store_true", help="gc: report without deleting")
+    parser.add_argument("--deep", action="store_true",
+                        help="stats: walk the tree for files not in the index")
+    parser.add_argument("--no-freshness", action="store_true",
+                        help="stats: skip stale/missing file checks")
     args = parser.parse_args(argv)
 
     rt = root(args)
@@ -90,13 +94,32 @@ def main(argv=None):
         return 0
 
     if cmd == "stats":
-        st = search.stats(con)
+        st = search.stats(con, freshness=not args.no_freshness, deep=args.deep)
         print("root: %s" % st["root"])
         print("facts: %d · files: %d · symbols: %d · calls: %d"
               % (st["facts"], st["files"], st["symbols"], st["calls"]))
         print("languages: %s" % ", ".join("%s:%d" % kv for kv in st["languages"].items()))
         print("embeddings: %s · %s symbols with a vector · model: %s" %
               ("on" if st["embedded"] else "off", st["vector_coverage"], config.MODEL_NAME))
+        print("db: %s · %d bytes · wal %d · shm %d"
+              % (st["dbPath"] or "(memory)", st["dbBytes"], st["walBytes"], st["shmBytes"]))
+        print("head: %s · %s" % (st["indexHead"] or "(none)",
+                                 st["indexHeadTime"] or "(none)"))
+        print("indexed: %s .. %s" % (st["oldestIndexedAt"] or "(empty)",
+                                     st["newestIndexedAt"] or "(empty)"))
+        if st["staleFiles"] is None:
+            print("freshness: not checked")
+        else:
+            print("freshness: %d stale · %d missing"
+                  % (st["staleFiles"], st["missingFiles"]))
+        if st["unindexedFiles"] is None:
+            print("unindexed: not checked")
+        else:
+            print("unindexed: %d file(s)" % st["unindexedFiles"])
+            for path in st["unindexedPaths"]:
+                print("  %s" % path)
+        for warning in search.stats_warnings(st):
+            print(warning)
         return 0
 
     if cmd == "add":

@@ -639,6 +639,12 @@ Tests:
 
 ## 9. Phase 6 — Structured output and richer stats
 
+**Status: done** (2026-12-02). Read tools return their structured `ToolResult.data`
+for `format: "json"`; `index_stats` reports the opened database path and sizes,
+stored git head metadata, indexed timestamps, and mtime-based stale/missing counts.
+MCP text stays byte-identical on a healthy index and appends only actionable
+`freshness:` / `unindexed:` lines; JSON and the CLI carry the full record.
+
 ### 9.1 `format: "json"`
 
 Add to tools once handlers return `ToolResult.data`:
@@ -685,6 +691,8 @@ oldestIndexedAt
 newestIndexedAt
 staleFiles
 missingFiles
+unindexedFiles
+unindexedPaths
 ```
 
 Add optional args:
@@ -699,7 +707,10 @@ Add optional args:
 Definitions:
 
 - default `freshness: true` checks indexed files via stored mtime only;
-- `deep: true` walks the tree to detect new/unindexed files;
+- `deep: true` walks the tree to detect new/unindexed files and adds
+  `unindexedFiles` plus sorted `unindexedPaths` (capped at 50);
+- `freshness: false` returns null `staleFiles` / `missingFiles`; `deep: false`
+  returns null unindexed fields, so "not checked" is never reported as zero;
 - `indexHead` comes from stored meta, not a live git subprocess;
 - index size includes `.db`, `-wal`, and `-shm` when present.
 
@@ -707,11 +718,12 @@ Definitions:
 
 Tests:
 
-- text output unchanged unless `format:"json"`;
-- JSON output parses and includes freshness fields;
+- text output stays byte-identical on a healthy index and appends only actionable
+  `freshness:` / `unindexed:` lines;
+- JSON output parses and includes the full stats record;
 - stats includes index size;
 - stale file count changes after a content edit; an mtime-only touch is reported stale as a conservative false positive;
-- `deep: true` reports unindexed files;
+- `deep: true` reports unindexed files and paths;
 - no git subprocess is required for normal stats.
 
 ## 10. Documentation and compatibility

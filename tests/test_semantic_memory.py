@@ -270,6 +270,12 @@ class SemanticMemoryTest(unittest.TestCase):
                                                 {"format": "json"}))
         self.assertTrue(stats["files"])
         self.assertIn("warnings", stats)
+        self.assertTrue(os.path.isabs(stats["dbPath"]))
+        self.assertGreater(stats["dbBytes"], 0)
+        self.assertEqual(0, stats["staleFiles"])
+        self.assertEqual(0, stats["missingFiles"])
+        self.assertIsNone(stats["unindexedFiles"])
+        self.assertIsNone(stats["unindexedPaths"])
         hits = json.loads(mcp_server.call_tool(self.con, "code_search",
                                                {"query": "build index", "format": "json"}))
         self.assertIn("build_index", hits["hits"][0]["qual"])
@@ -285,13 +291,26 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertEqual(batch["calls"][1]["error"], "batch cannot be nested")
         self.assertFalse(batch["truncated"])
         # Any other value renders the text the model reads by default.
-        self.assertIn("semantic-memory index",
-                      mcp_server.call_tool(self.con, "index_stats", {"format": "text"}))
+        text = mcp_server.call_tool(self.con, "index_stats", {"format": "text"})
+        self.assertIn("semantic-memory index", text)
+        self.assertNotIn("freshness:", text)
         # The schema advertises format for read tools; write tools stay text-only.
         schemas = {t["name"]: t["inputSchema"]["properties"] for t in mcp_server.TOOLS}
         self.assertEqual(schemas["code_search"]["format"]["enum"], ["text", "json"])
+        self.assertEqual("text", schemas["index_stats"]["format"]["default"])
+        self.assertTrue(schemas["index_stats"]["freshness"]["default"])
+        self.assertFalse(schemas["index_stats"]["deep"]["default"])
         self.assertNotIn("format", schemas["facts_add"])
         self.assertNotIn("format", schemas["index_rebuild"])
+
+    def test_mcp_json_error_is_json(self):
+        """A JSON client must not have to parse a bare error string as JSON."""
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(mcp_server.call_tool(
+                self.con, "file_read", {"path": "../outside.py"}))
+        error = json.loads(mcp_server.call_tool(
+            self.con, "file_read", {"path": "../outside.py", "format": "json"}))
+        self.assertIn("escapes the project root", error["error"])
 
     def test_mcp_code_search_without_vectors(self):
         """useEmbed=false searches exact tokens only, like --no-embed in the CLI."""
