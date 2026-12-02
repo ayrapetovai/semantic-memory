@@ -29,6 +29,12 @@ If the LLM can have only one tool, use `grep`. If both are available, use semant
 
 The main gap: `code_search` currently returns `file:lines + qual + kind + signature/doc`, not raw code context. To read the code, the LLM usually needs another `symbol` or `file_read` call. `grep` gives matching lines immediately.
 
+## Default MCP answer format
+
+MCP answers must be rendered as human-readable `text` by default. JSON is only an opt-in structured format for callers that explicitly pass `format: "json"`.
+
+This applies to every read tool, including `code_search`, `symbol`, `callers`, `callees`, `references`, `file_outline`, `file_read`, `project_map`, facts/topics tools, `text_search`, and future read tools. Tool descriptions and examples should make text the default, and JSON fields should be understood as optional structured output only when requested.
+
 ## Priority P0 — highest impact
 
 ### P0.1 Add literal/regex text search
@@ -141,6 +147,7 @@ If changing defaults, measure first: previews should not turn `code_search` into
 **Acceptance criteria**
 
 - The LLM can often answer a simple “how is this implemented?” question in one tool call.
+- Default output remains human-readable `text`; JSON is only used when explicitly requested.
 - Preview size remains bounded.
 - The default answer remains compact.
 - JSON output exposes the preview in structured form.
@@ -483,6 +490,7 @@ Be careful not to mix facts and code in one ranked list unless the answer format
 - Do not search all files as symbols.
 - Do not remove freshness markers without making stale behavior actionable.
 - Do not make `code_search` return full bodies by default.
+- Do not default MCP answers to JSON.
 - Do not force large repositories to embed every symbol before search works.
 
 ## Success metrics

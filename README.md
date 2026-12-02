@@ -215,7 +215,7 @@ On Windows use `.venv\Scripts\python.exe` instead of `.venv/bin/python`, and
   topics with their active counts; `facts_list` / `cli facts --list` reads a topic
   in file order and hides history unless `includeArchive` / `--archived`.
 - Secrets (`api_key=…`, `sk-…`, `ghp_…`, `AKIA…`, `Bearer …`, long hex) are masked
-  before a bullet is written to a git-tracked `memory/*.md`.
+  before a bullet is written to `memory/*.md`.
 
 ## Cross-platform
 
@@ -369,10 +369,11 @@ written by capture and compaction distillation; names must match the topic regex
 completion triggers a code reindex.
 
 **Privacy:** with the defaults, the plugin writes nothing: recall is read-only and
-`memory/*.md` is git-tracked by design. Enable capture/distill only for decisions you
-want in the repository. Secrets are redacted both in the plugin (before the distill
-prompt and chat bullet) and in Python (before the bullet is written). Disable the
-whole layer by removing the plugin and the MCP server from the config.
+`memory/*.md` is the project's source-of-truth file. Track it if you want decisions
+committed. Enable capture/distill only for decisions you want in the repository.
+Secrets are redacted both in the plugin (before the distill prompt and chat bullet)
+and in Python (before the bullet is written). Disable the whole layer by removing
+the plugin and the MCP server from the config.
 
 ### Installing into another project
 
