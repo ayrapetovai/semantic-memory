@@ -68,8 +68,6 @@ class IndexLocationTest(unittest.TestCase):
         self.assertEqual(config.db_path(self.root), expected)
         self.assertEqual(config.index_dir(self.root), os.path.dirname(expected))
         self.assertFalse(os.path.exists(os.path.join(self.root, ".indexes")))
-        # Deprecated alias stays importable for old callers.
-        self.assertIsInstance(config.INDEX_DIR, str)
 
     def test_index_dir_override_wins(self):
         custom = os.path.join(self.tmp, "custom-indexes")
@@ -82,20 +80,6 @@ class IndexLocationTest(unittest.TestCase):
         config.DB = shared
         self.assertEqual(config.db_path(self.root), shared)
 
-    def test_legacy_in_worktree_index_is_ignored(self):
-        """A stale .indexes/<hash>.db left by an old version is not read."""
-        stale = os.path.join(self.root, ".indexes", key_of(self.root) + ".db")
-        make_db(stale, self.root, "old")
-        current = config.db_path(self.root)
-        self.assertNotEqual(current, stale)
-        self.assertFalse(current.startswith(self.root + os.sep))
-        self.assertTrue(os.path.exists(stale))
-
-    def test_cli_has_no_migrate_index(self):
-        result = self.run_cli("migrate-index")
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("unknown command", result.stdout)
-
     def test_gc_collects_orphans_in_the_cache(self):
         orphan = os.path.join(config.index_dir(self.root), "orphan.db")
         make_db(orphan, os.path.join(self.tmp, "gone"))
@@ -103,7 +87,6 @@ class IndexLocationTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("orphan.db", result.stdout)
         self.assertIn(config.index_dir(self.root), result.stdout)
-        self.assertNotIn("legacy", result.stderr)
 
 
 if __name__ == "__main__":

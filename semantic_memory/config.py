@@ -37,8 +37,6 @@ def db_path(root):
     return DB or os.path.join(index_dir(root), _root_key(root) + ".db")
 
 
-# Deprecated compatibility alias; new code uses index_dir(root) or db_path(root).
-INDEX_DIR = os.environ.get("SEMANTIC_MEMORY_INDEX_DIR") or index_dir(os.getcwd())
 MODEL_CACHE = os.environ.get("SEMANTIC_MEMORY_MODEL_CACHE") or os.path.join(ROOT, ".models")
 MODEL_NAME = os.environ.get(
     "SEMANTIC_MEMORY_MODEL",

@@ -19,13 +19,13 @@ The implementation goal is to make retrieval trustworthy and cheaper without reg
 
 - Content freshness must be based on file state, not git HEAD alone: uncommitted edits were the actual failure case.
 - Do not rescan the whole tree on every tool call. Use stored metadata, lazy freshness checks, explicit `index_rebuild`, and the plugin's existing post-edit reindex hook described in `FIX_BUGS_PLAN.md §4.1`; this plan introduces no new hook mechanism.
-- Do not automatically edit a user's tracked `.gitignore`. Prefer moving the index out of the worktree; if legacy storage remains, warn or use `.git/info/exclude` only with opt-in.
+- Do not automatically edit a user's tracked `.gitignore`. The index lives outside the worktree in the XDG cache.
 - Keep text output as the default. Add structured JSON as an explicit option.
 - Keep MCP, CLI, and bridge behavior aligned where practical, but prioritize MCP because that is where the observed problems occurred.
 
 ### Relation to `FIX_BUGS_PLAN.md`
 
-`FIX_BUGS_PLAN.md §4.3` deferred the XDG cache index move to keep the cwd default for compatibility. This plan supersedes that single decision: Phase 2 implements the XDG cache default with legacy fallback and migration. `FIX_BUGS_PLAN.md §4.1` stays in force — the MCP server scans once per process, and freshness comes from `index_rebuild` plus the plugin's post-edit reindex hook, not from per-call rescans.
+`FIX_BUGS_PLAN.md §4.3` deferred the XDG cache index move to keep the cwd default. This plan supersedes that single decision: Phase 2 implements the cache-only XDG default. `FIX_BUGS_PLAN.md §4.1` stays in force — the MCP server scans once per process, and freshness comes from `index_rebuild` plus the plugin's post-edit reindex hook, not from per-call rescans.
 
 ## 2. Feature decisions
 
@@ -33,9 +33,9 @@ The implementation goal is to make retrieval trustworthy and cheaper without reg
 |---|---|---|
 | Freshness metadata | Implement | Highest correctness value. Hash already exists; add mtime/indexed_at/stale reporting and better miss diagnostics. |
 | Auto-reindex every call | Reject | Too expensive. Add single-file rebuild, freshness flags, and rely on the plugin's post-edit reindex hook instead. |
-| Index location | Implement XDG cache default with legacy fallback/migration | Removes worktree pollution without mutating user source files. |
+| Index location | Implement cache-only XDG default | Removes worktree pollution without mutating user source files. |
 | `.git/` index storage | Defer | Worktrees/submodules make `.git` a file in some repos; XDG cache is simpler and safer. |
-| Auto-edit `.gitignore` | Reject | Mutating user source is risky. Use warning or `.git/info/exclude` opt-in. |
+| Auto-edit `.gitignore` | Reject | The index lives outside the worktree, so no ignore rules are needed. |
 | Compact `symbol` | Implement | Clear token win. Keep explicit full-body access. |
 | Compact `code_search` | Implement narrowly | Current output is already body-free; add a one-line mode rather than replacing default format. |
 | `batch` tool | Implement after compact symbol | Useful mainly if per-call output is bounded. |
@@ -146,8 +146,8 @@ index_head
 index_head_time
 ```
 
-- Add additive migration logic in `db._migrate()`.
-- Old rows with NULL metadata must be treated as unknown/stale-prone, not as errors.
+- Index databases carry `SCHEMA_VERSION` in `meta`; `db.connect()` discards and
+  recreates the disposable tables when the stored version does not match.
 
 ### 4.2 Populate metadata during indexing
 
@@ -249,16 +249,16 @@ Tests to add:
 - file deleted → stale/missing marker;
 - symbol exists on disk but not index → miss message names file;
 - nonexistent symbol → no false unindexed-file claim;
-- old DB migrates without errors;
+- an index database from an older schema is discarded and rebuilt without errors;
 - git HEAD absent → indexing succeeds.
 
 ## 5. Phase 2 — Index location and worktree pollution
 
-**Status: done** (2026-11-30). Implemented in `config.py`, `migrate.py`, CLI, `gc.py`,
-`init.py`, `uninstall.sh`, README/CHANGELOG; covered by `tests/test_index_location.py`.
-The legacy in-worktree fallback was dropped afterwards (2026-12-01): the index is
-cache-only, `migrate.py` and `migrate-index` are gone — see the `Unreleased` entry in
-CHANGELOG. The design below describes the shipped interim state.
+**Status: done** (2026-11-30; cache-only since 2026-12-01). Implemented in
+`config.py`, CLI, `gc.py`, `init.py`, `uninstall.sh`, README/CHANGELOG; covered by
+`tests/test_index_location.py`. There is no legacy in-worktree fallback, migration
+command or `INDEX_DIR` alias: a fresh version only uses the XDG cache or an
+explicit override.
 
 ### 5.1 Config changes
 
@@ -280,76 +280,42 @@ Use the XDG cache, not the state directory: the index is disposable and can be
 rebuilt or removed at any time without harming user data. Keep
 `SEMANTIC_MEMORY_DB` as the highest-priority override.
 
-Refactor `config.db_path()` to call `index_dir(root)` instead of reading the module-level `INDEX_DIR` constant. Keep `INDEX_DIR` as a deprecated alias for existing importers during the transition, but do not use it for new path resolution.
+`config.db_path()` calls `index_dir(root)` instead of reading a module-level
+constant. `SEMANTIC_MEMORY_DB` remains the highest-priority override. There is no
+`INDEX_DIR` alias and no fallback to `<root>/.indexes/`.
 
-Legacy fallback:
+### 5.2 Schema reset
 
-- If `<root>/.indexes/<root-hash>.db` exists and the XDG cache DB does not, continue using the legacy path. Resolve this from `root`, not the process cwd: bridge callers may pass an explicit root.
-- Print a one-time deprecation warning in CLI/stderr; do not pollute MCP stdout.
+Index databases are disposable. `db.connect()` compares the stored
+`meta.schema_version` with `db.SCHEMA_VERSION`; on a mismatch it drops the index
+tables and recreates the current schema. Existing callers rebuild facts from
+`memory/*.md` and reindex code as usual. There is no migration command and no
+in-place schema upgrade.
 
-### 5.2 Migration command
+### 5.3 Init/uninstall behavior
 
-Add CLI command:
-
-```bash
-semantic-memory migrate-index [--to-xdg | --to-legacy] [--force]
-```
-
-Here `--to-xdg` targets the XDG cache directory.
-
-Behavior:
-
-- Resolve legacy and XDG cache DB paths.
-- Refuse to overwrite without `--force`.
-- Checkpoint WAL before copying:
-
-```python
-PRAGMA wal_checkpoint(TRUNCATE)
-```
-
-- Require that no MCP server or CLI process holds the index open; a checkpoint alone does not stop a concurrent writer. Copy to the new location, verify the copy, then remove the old files. Refuse with a clear error if removal fails.
-- Move `.db`, `-wal`, and `-shm` together when present.
-- Print old and new paths.
-
-### 5.3 Init/plugin behavior
-
-In `init.py`:
-
-- If legacy index directory is used and target repo does not ignore `.indexes/`, print:
-
-```text
-warning: semantic-memory is using a legacy in-worktree index at .indexes/
-Run `semantic-memory migrate-index --to-xdg` or add .indexes/ to your ignore rules.
-```
-
-- Add optional flag:
-
-```bash
---exclude-index
-```
-
-which appends `.indexes/` to `.git/info/exclude` only. Do not edit `.gitignore`.
+`init.py` reports the resolved database and cache locations. `--exclude-index` is
+gone because indexes are never written in the worktree. `uninstall.sh` removes the
+whole `$XDG_CACHE_HOME/semantic-memory/` cache unless `--keep-indexes`, and does not
+delete arbitrary `SEMANTIC_MEMORY_DB` or `SEMANTIC_MEMORY_INDEX_DIR` override paths.
 
 ### 5.4 Consumer checklist
 
-Changing index path resolution touches every place that reads the old constant or hardcodes `.indexes/`:
-
-- `config.db_path()` — use `index_dir(root)`;
-- `semantic_memory/cli.py` (`gc`) and `semantic_memory/gc.py` — collect from the resolved directory;
-- `init.py` (`index_state`) and plugin init output — report the resolved location;
-- `uninstall.sh` — remove the entire `$XDG_CACHE_HOME/semantic-memory/` cache directory (all project indexes) unless `--keep-indexes`; keep the legacy `.indexes/` purge/orphan handling. Do not delete arbitrary `SEMANTIC_MEMORY_DB` or `SEMANTIC_MEMORY_INDEX_DIR` override paths.
-- README and CHANGELOG — document the new default, the env override, and migration;
-- `tests/test_semantic_memory.py::test_db_per_root_files` — it currently patches `config.INDEX_DIR`; switch it to `SEMANTIC_MEMORY_INDEX_DIR` or patch `config.index_dir`, and keep a small compatibility test for the alias.
+- `config.index_dir()` and `config.db_path()` resolve the cache or explicit override;
+- `semantic_memory/cli.py` (`gc`) and `semantic_memory/gc.py` collect from the resolved directory;
+- `init.py` (`index_state`) and plugin init output report the resolved location;
+- `uninstall.sh` removes the XDG cache only;
+- README and CHANGELOG document the cache default and env overrides;
+- tests cover the cache default, env overrides, GC, schema reset and uninstall behavior.
 
 ### 5.5 Verification
 
 Tests:
 
-- with no env override, fresh project creates no `.indexes/` in cwd;
-- with `XDG_CACHE_HOME`, DB is created under `XDG_CACHE_HOME/semantic-memory/<hash>/`;
+- with no env override, a fresh project creates no `.indexes/` in cwd;
+- with `XDG_CACHE_HOME`, the DB is created under `XDG_CACHE_HOME/semantic-memory/<hash>/`;
 - explicit `SEMANTIC_MEMORY_INDEX_DIR` still wins;
-- legacy DB is detected and used with warning;
-- migration moves DB and WAL/SHM safely;
+- an index database from an older schema is discarded and rebuilt;
 - uninstall removes `$XDG_CACHE_HOME/semantic-memory/`; GC finds the new location.
 
 ## 6. Phase 3 — Token efficiency
@@ -381,7 +347,7 @@ New schema:
 Behavior:
 
 - Default: header + signature + doc only.
-- `body: true` or `body: "full"`: include body for backward compatibility.
+- `body: true` or `body: "full"`: request the indexed body explicitly.
 - `body: false`: no body.
 - `maxLines`: cap returned body lines.
 - `lines: [start, end]`: absolute file lines, clamped to the symbol's indexed range. When the file is stale, label the result `[snapshot]` and suggest `index_rebuild(path=...)` instead of presenting the lines as current.
@@ -668,7 +634,7 @@ Start with:
 - `index_stats`
 - `batch`
 
-JSON is returned as serialized JSON in the existing text content block for compatibility:
+JSON is returned as serialized JSON in the existing text content block:
 
 ```json
 {"content":[{"type":"text","text":"{\"...\": ...}"}]}
@@ -726,13 +692,13 @@ Tests:
 - `deep: true` reports unindexed files and paths;
 - no git subprocess is required for normal stats.
 
-## 10. Documentation and compatibility
+## 10. Documentation
 
 ### README
 
 Update sections for:
 
-- index storage and migration;
+- index storage and schema reset;
 - freshness/stale markers;
 - compact symbol/call output;
 - new tools: `batch`, `facts_list`, `topics_list`;
@@ -783,13 +749,13 @@ SEMANTIC_MEMORY_MEMORY_DIR
 ## 11. Suggested commit sequence
 
 1. **Freshness schema and helper**
-   - DB columns, migration, freshness helper, indexing metadata.
+   - DB columns, schema version, freshness helper, indexing metadata.
 
 2. **Freshness-aware output**
    - stale markers, snapshot labeling, symbol miss diagnostics.
 
 3. **Index relocation**
-   - XDG cache default, legacy fallback, migration command, init warning, uninstall cache cleanup.
+   - XDG cache default, env overrides, init reporting, uninstall cache cleanup.
 
 4. **Compact symbol and path filter**
    - schema, formatter, docs, tests.
@@ -810,7 +776,7 @@ SEMANTIC_MEMORY_MEMORY_DIR
    - size/freshness/git-head fields.
 
 10. **Docs/release pass**
-    - README, CHANGELOG, tool count, migration notes.
+    - README, CHANGELOG, tool count, storage notes.
 
 ## 12. Acceptance criteria
 
@@ -819,8 +785,8 @@ The feature work is complete when:
 - an uncommitted edit causes affected symbol results to be marked stale or snapshot-based;
 - a symbol miss can distinguish “not indexed” from “does not exist” and name likely files;
 - a fresh project no longer creates `.indexes/` in the worktree by default;
-- every `config.INDEX_DIR` consumer listed in §5.4 uses `index_dir(root)`, including tests, GC/uninstall and docs;
-- legacy indexes can be migrated safely without racing a live writer;
+- all path resolution uses `index_dir(root)` / `db_path(root)`, with no module-level `INDEX_DIR` constant;
+- an index database from another schema is discarded and rebuilt from `memory/*.md` and source;
 - `symbol` no longer returns full bodies by default;
 - `symbol` supports `body:"full"`, `lines`, `maxLines`, and `path`;
 - `callees` includes `file:line`;
@@ -829,16 +795,15 @@ The feature work is complete when:
 - `batch`, `facts_list`, and `topics_list` are exposed and tested;
 - `format:"json"` returns parseable output for major tools;
 - `index_stats` reports index size and stale/missing file counts;
-- all text-mode output remains backward compatible unless explicitly changed above.
+- text-mode output matches the documented format for the fresh schema.
 
 ## 13. Main risks and mitigations
 
 | Risk | Mitigation |
 |---|---|
 | Freshness checks become expensive | mtime first, hash only when needed, one check per unique file per query. |
-| Schema migrations break old DBs | additive columns, NULL-safe reads, migration tests with old fixture DBs. |
-| XDG cache move breaks existing installs | legacy fallback and explicit migration command. |
-| Migration races with a live index writer | require no active server/CLI, copy-and-verify before deleting old files. |
+| Old index schema breaks queries | schema version check discards and recreates disposable tables. |
+| XDG cache move leaves stale data | cache-only index; GC removes orphaned databases and rebuilding regenerates them. |
 | LIKE escaper misses a query path | cover symbol names and facts topics too; test patterns with `_`/`%` in names as well as paths. |
 | Parser changes leave stale call rows | bump parser generation in meta and force reparse. |
 | Text/JSON formatters drift | single `ToolResult.data` source. |

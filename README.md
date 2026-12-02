@@ -103,7 +103,7 @@ The first embedding downloads the multilingual MiniLM model (~241 MB) into
 ./uninstall.sh                  # the plan, nothing changes
 ./uninstall.sh --apply          # config entries, plugin copies, pip uninstall, all cached index DBs
 ./uninstall.sh --apply --global # also ~/.config/opencode/opencode.jsonc, which affects every project
-./uninstall.sh --apply --purge  # also .venv/, .models/, leftover .indexes/ and memory/
+./uninstall.sh --apply --purge  # also .venv/, .models/ and memory/
 ./uninstall.sh --apply --config other/opencode.jsonc --keep-plugin --no-kill
 ```
 
@@ -114,8 +114,7 @@ bridge processes — the plugin restarts a killed bridge three times before givi
 config entries is what keeps the service off. `memory/` is deleted only with `--remove-memory` or
 `--purge`, into a tar archive first unless `--no-backup`: `memory/*.md` holds the decisions distilled
 from past sessions and cannot be recovered afterwards. `--apply` removes the whole
-`$XDG_CACHE_HOME/semantic-memory/` cache unless `--keep-indexes`; `--purge` also removes
-leftover `.indexes/` directories written by older versions.
+`$XDG_CACHE_HOME/semantic-memory/` cache unless `--keep-indexes`.
 
 Windows has no bash: stop the processes, drop the `mcp.servers` `semantic-memory` block from the
 config, delete `.opencode/plugins/semantic-memory`, then
@@ -547,5 +546,5 @@ Known limits:
 - The indexes are files in `$XDG_CACHE_HOME/semantic-memory/` (not in git), one
   directory per root; sessions with different cwd work in parallel and do not
   interfere with each other. Run `cli gc` to remove databases whose project root
-  no longer exists. Earlier versions also wrote `<root>/.indexes/`; that
-  directory is no longer read and can be deleted.
+  no longer exists. Indexes are disposable: a database written with another schema
+  version is discarded and rebuilt from `memory/*.md` and the source tree.

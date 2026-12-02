@@ -8,15 +8,16 @@
   is no longer read, warned about or migrated, and `semantic-memory migrate-index`
   is gone. Keep an index by copying it to
   `$XDG_CACHE_HOME/semantic-memory/<root-hash>/<root-hash>.db`, or reindex the
-  root. `SEMANTIC_MEMORY_DB` and `SEMANTIC_MEMORY_INDEX_DIR` still override the
-  location; the old `config.INDEX_DIR` constant is a deprecated compatibility alias.
+  root. `SEMANTIC_MEMORY_DB` and `SEMANTIC_MEMORY_INDEX_DIR` override the location.
+  The unused `config.INDEX_DIR` alias is removed; use `config.index_dir(root)` or
+  `config.db_path(root)`.
 - **Init/uninstall**: `python init.py --exclude-index` is gone, since indexes are no
   longer written in the worktree. `uninstall.sh` removes the shared XDG cache unless
-  `--keep-indexes`, and `--purge` also deletes leftover `.indexes/` directories.
-  `gc` and the CLI report the resolved cache location.
+  `--keep-indexes`. `gc` and the CLI report the resolved cache location.
 - **Freshness**: indexed files store `mtime_ns` and `indexed_at`; search results
-  mark files changed or deleted since indexing as stale snapshots. The DB schema
-  migrates additively.
+  mark files changed or deleted since indexing as stale snapshots. Index databases
+  now carry a schema version; a database from another schema is discarded and
+  rebuilt from `memory/*.md` and the source tree instead of migrated in place.
 - **Reindex**: `index_rebuild` and the CLI/bridge reindex commands accept a single
   source file as well as a directory.
 - **Miss diagnostics**: `symbol` misses show nearest indexed names and, within

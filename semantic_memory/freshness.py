@@ -33,9 +33,7 @@ def _state(root, rel_path, mtime_ns, indexed_at=None):
         return state
 
     state.update(stale=False, reason=None)
-    if mtime_ns is None:
-        state.update(stale=None, reason="metadata_unknown")
-    elif st.st_mtime_ns != mtime_ns:
+    if st.st_mtime_ns != mtime_ns:
         state.update(stale=True, reason="mtime_changed")
     return state
 
@@ -44,7 +42,7 @@ def file_state(con, root, rel_path):
     """Freshness of one indexed file, as a plain dict.
 
     `stale` is True when the file changed or disappeared after indexing, False when
-    the stored mtime matches, and None when an old database has no mtime metadata.
+    the stored mtime matches.
     """
     row = con.execute(
         "SELECT mtime_ns, indexed_at FROM file WHERE path = ?",
@@ -59,8 +57,7 @@ def file_state(con, root, rel_path):
 def summarize(con, root):
     """Count indexed files that changed or disappeared since indexing.
 
-    One query plus one stat per file, no hashing. Rows written before the mtime
-    metadata existed are unknown, not stale; an unreadable path counts as stale.
+    One query plus one stat per file, no hashing. An unreadable path counts as stale.
     """
     if not root:
         return {"staleFiles": None, "missingFiles": None}

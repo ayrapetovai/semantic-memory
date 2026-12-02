@@ -10,6 +10,12 @@ import sqlite3
 
 from . import config
 
+# Index databases hold only derived data: facts are rebuilt from memory/*.md and
+# code is reindexed from the worktree. A schema from another version is therefore
+# discarded rather than migrated in place.
+SCHEMA_VERSION = "1"
+SCHEMA_VERSION_KEY = "schema_version"
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 
@@ -44,30 +50,31 @@ CREATE TABLE IF NOT EXISTS ref (
 CREATE INDEX IF NOT EXISTS ix_sym_name ON sym(name);
 CREATE INDEX IF NOT EXISTS ix_sym_file ON sym(file);
 CREATE INDEX IF NOT EXISTS ix_call_callee ON call(callee);
+CREATE INDEX IF NOT EXISTS ix_call_callee_qual ON call(callee_qual);
 CREATE INDEX IF NOT EXISTS ix_ref_name ON ref(name);
 """
 
+_SCHEMA_TABLES = (
+    "fact_fts", "fact_vec", "fact",
+    "sym_fts", "sym_vec", "sym",
+    "call", "ref", "file", "meta",
+)
 
-def _migrate(con):
-    """Additive migrations for databases created by older versions."""
-    cols = {r[1] for r in con.execute("PRAGMA table_info(fact)").fetchall()}
-    if "added" not in cols:
-        con.execute("ALTER TABLE fact ADD COLUMN added TEXT")
-    if "superseded" not in cols:
-        con.execute("ALTER TABLE fact ADD COLUMN superseded TEXT")
 
-    file_cols = {r[1] for r in con.execute("PRAGMA table_info(file)").fetchall()}
-    if "mtime_ns" not in file_cols:
-        con.execute("ALTER TABLE file ADD COLUMN mtime_ns INTEGER")
-    if "indexed_at" not in file_cols:
-        con.execute("ALTER TABLE file ADD COLUMN indexed_at TEXT")
+def _schema_version(con):
+    """Version recorded in an existing database, or None when it has no meta."""
+    has_meta = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'"
+    ).fetchone()
+    return meta_get(con, SCHEMA_VERSION_KEY) if has_meta else None
 
-    call_cols = {r[1] for r in con.execute("PRAGMA table_info(call)").fetchall()}
-    if "callee_qual" not in call_cols:
-        con.execute("ALTER TABLE call ADD COLUMN callee_qual TEXT")
-    if "kind" not in call_cols:
-        con.execute("ALTER TABLE call ADD COLUMN kind TEXT")
-    con.execute("CREATE INDEX IF NOT EXISTS ix_call_callee_qual ON call(callee_qual)")
+
+def _reset_schema(con):
+    """Drop disposable index tables and recreate the current schema."""
+    for table in _SCHEMA_TABLES:
+        con.execute("DROP TABLE IF EXISTS " + table)
+    con.executescript(SCHEMA)
+    meta_set(con, SCHEMA_VERSION_KEY, SCHEMA_VERSION)
 
 
 def connect(db_path=None):
@@ -78,8 +85,8 @@ def connect(db_path=None):
     con = sqlite3.connect(path)
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA busy_timeout=5000")
-    con.executescript(SCHEMA)
-    _migrate(con)
+    if _schema_version(con) != SCHEMA_VERSION:
+        _reset_schema(con)
     con.commit()
     return con
 

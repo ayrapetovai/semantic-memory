@@ -159,10 +159,31 @@ class FreshnessTest(unittest.TestCase):
         self.assertIn("Nearest indexed symbols", text)
         self.assertIn("calculate_total", text)
 
-    def test_old_database_migrates_freshness_columns(self):
+    def test_current_schema_survives_reconnect(self):
+        path = os.path.join(self.root, "current.db")
+        con = db.connect(path)
+        try:
+            con.execute(
+                "INSERT INTO file (path, mtime_ns, indexed_at) VALUES (?, ?, ?)",
+                ("current.py", 1, "now"))
+            con.commit()
+        finally:
+            con.close()
+
+        con = db.connect(path)
+        try:
+            self.assertEqual(
+                1, con.execute("SELECT COUNT(*) FROM file").fetchone()[0])
+            self.assertEqual(
+                db.SCHEMA_VERSION, db.meta_get(con, db.SCHEMA_VERSION_KEY))
+        finally:
+            con.close()
+
+    def test_old_schema_is_discarded_not_migrated(self):
         path = os.path.join(self.root, "old.db")
         old = sqlite3.connect(path)
         old.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT)")
+        old.execute("INSERT INTO meta VALUES ('root', ?)", (self.root,))
         old.execute(
             "CREATE TABLE file (path TEXT PRIMARY KEY, lang TEXT, lines INTEGER,"
             " bytes INTEGER, hash TEXT, summary TEXT, imports TEXT)")
@@ -176,10 +197,10 @@ class FreshnessTest(unittest.TestCase):
             cols = {r[1] for r in con.execute("PRAGMA table_info(file)").fetchall()}
             self.assertIn("mtime_ns", cols)
             self.assertIn("indexed_at", cols)
-            row = con.execute(
-                "SELECT mtime_ns, indexed_at FROM file WHERE path = 'old.py'"
-            ).fetchone()
-            self.assertEqual((None, None), row)
+            self.assertEqual(
+                0, con.execute("SELECT COUNT(*) FROM file").fetchone()[0])
+            self.assertEqual(
+                db.SCHEMA_VERSION, db.meta_get(con, db.SCHEMA_VERSION_KEY))
         finally:
             con.close()
 
