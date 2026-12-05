@@ -9,6 +9,7 @@ SEMANTIC_MEMORY_INDEX_DIR and SEMANTIC_MEMORY_DB.
 
 import hashlib
 import os
+import re
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MEMORY_DIR = os.environ.get("SEMANTIC_MEMORY_MEMORY_DIR") or os.path.join(os.getcwd(), "memory")
@@ -60,6 +61,10 @@ DEDUPE_SIM = float(os.environ.get("SEMANTIC_MEMORY_DEDUPE_SIM", "0.92"))
 STALE_DAYS = int(os.environ.get("SEMANTIC_MEMORY_STALE_DAYS", "180"))
 # Above this many symbols the brute-force vector scan deserves a warning.
 ANN_WARN = 50_000
+# code_search ranking: hits on test/bench/fixture paths (TEST_PATH_GLOBS) are
+# scaled by this in the default ranking — visible, but below comparable source
+# hits. scope: "source" excludes them, scope: "tests" searches only them.
+CODE_TEST_PENALTY = 0.5
 
 MAX_EMBED_CHARS = 900         # embedding: signature + docstring + start of body
 MAX_BODY_CHARS = 4000         # symbol body returned to the LLM
@@ -133,3 +138,61 @@ def safe_path(root, rel):
     except ValueError:  # different drives on Windows
         return None
     return full
+
+
+def glob_regex(glob):
+    """User glob → regex on the root-relative path.
+
+    `**` crosses directory separators, `*` and `?` do not. A glob without a
+    separator ("*.yml") matches at any depth, like a basename pattern.
+    """
+    glob = str(glob).replace("\\", "/")
+    while glob.startswith("./"):
+        glob = glob[2:]
+    glob = glob.lstrip("/")
+    out = []
+    i = 0
+    while i < len(glob):
+        if glob.startswith("**/", i):
+            out.append("(?:[^/]+/)*")
+            i += 3
+        elif glob.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif glob[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif glob[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(glob[i]))
+            i += 1
+    pat = "".join(out)
+    if "/" not in glob:
+        pat = "(?:[^/]*/)*" + pat
+    return re.compile(pat + "$")
+
+
+# Paths that look like tests, benchmarks or fixtures. code_search deprioritizes
+# them in the default ranking, excludes them with scope: "source" and searches
+# only them with scope: "tests". Same glob semantics as the glob/excludeGlob
+# arguments; a pattern with "/" is root-anchored, the rest match at any depth.
+TEST_PATH_GLOBS = (
+    "**/tests/**", "**/test/**", "**/__tests__/**", "**/spec/**",
+    "**/bench/**", "**/benches/**", "**/benchmarks/**",
+    "**/fixtures/**", "**/testdata/**",
+    "test_*.py", "*_test.py", "*_test.go", "conftest.py",
+    "*.test.js", "*.test.jsx", "*.test.ts", "*.test.tsx",
+    "*.spec.js", "*.spec.jsx", "*.spec.ts", "*.spec.tsx",
+    "*_spec.rb", "*_test.rb", "*Test.php", "*Tests.cs", "**/*.Tests/**",
+)
+# One anchored regex over TEST_PATH_GLOBS, shared by the Python check and the
+# SQL REGEXP filter so both agree on what a test path is.
+TEST_PATH_RE = re.compile(
+    "^(?:" + "|".join(glob_regex(g).pattern for g in TEST_PATH_GLOBS) + ")$")
+
+
+def is_test_path(rel):
+    """True when a root-relative path looks like a test/bench/fixture path."""
+    return TEST_PATH_RE.search(rel) is not None

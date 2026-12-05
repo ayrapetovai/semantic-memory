@@ -28,12 +28,26 @@ TOOLS = [
      "description": "Hybrid search over project code: exact tokens + semantics. "
                     "Returns symbols (functions, classes, methods) with file and "
                     "line numbers. Use it first when you need to find where a "
-                    "function or mechanism is implemented.",
+                    "function or mechanism is implemented. Test/bench/fixture hits "
+                    "are deprioritized by default; scope and glob narrow the search.",
      "inputSchema": {"type": "object", "properties": {
          "query": {"type": "string", "description": "Query: a name, part of a name, or a description of the mechanism."},
          "k": {"type": "integer", "description": "Number of results, defaults to 8."},
          "lang": {"type": "string", "description": "Filter by language: python, javascript, go..."},
          "path": {"type": "string", "description": "Filter by path substring."},
+         "scope": {"type": "string", "enum": ["all", "source", "tests"],
+                   "description": "Path scope: 'all' (default) keeps test/bench/fixture "
+                                  "hits but deprioritizes them in ranking; 'source' "
+                                  "excludes them; 'tests' searches only them."},
+         "glob": {"type": "string",
+                  "description": "Only symbols whose root-relative path matches: '*' does "
+                                 "not cross '/', '**' does; '*.py' matches at any depth."},
+         "excludeGlob": {"type": "string",
+                         "description": "Exclude symbols whose path matches the same glob syntax."},
+         "dedupe": {"type": "boolean",
+                    "description": "Collapse hits sharing a symbol name to the best one "
+                                   "(default true), so an implementation outranks a same-named "
+                                   "test helper; false keeps every match."},
          "minSim": {"type": "number", "description": "Minimum vector similarity for hits "
                    "found by meaning only; exact-token hits are never filtered."},
          "useEmbed": {"type": "boolean", "description": "Search with vectors (default true); "
@@ -509,9 +523,16 @@ def _h_code_search(con, args):
         return ToolResult({"query": query, "hits": [], "message": preview}, preview)
     min_sim = args.get("minSim")
     use_embed = bool(args.get("useEmbed", True))
+    scope = args.get("scope") or "all"
+    if scope not in ("all", "source", "tests"):
+        msg = "scope must be one of: all, source, tests (got %r)" % scope
+        return ToolResult({"query": query, "hits": [], "message": msg}, msg)
     hits = search.search_symbols(con, query, int(args.get("k") or 8),
                                  args.get("lang"), args.get("path"),
-                                 use_embed=use_embed, min_sim=min_sim)
+                                 use_embed=use_embed, min_sim=min_sim,
+                                 scope=scope, glob=args.get("glob"),
+                                 exclude_glob=args.get("excludeGlob"),
+                                 dedupe=bool(args.get("dedupe", True)))
     if not hits:
         # without vectors nothing was filtered, so the floor is not the reason
         hint = (" Among dot-directories only .opencode and .github are indexed: "

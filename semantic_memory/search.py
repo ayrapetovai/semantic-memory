@@ -255,8 +255,14 @@ def search_facts(con, query, k=5, topic=None, use_embed=True, exclude_topics=Non
     return out
 
 
+def _anchored_glob(glob):
+    """Glob → SQL REGEXP pattern; REGEXP searches, so anchor both ends."""
+    return "^(?:" + config.glob_regex(glob).pattern + ")$"
+
+
 def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
-                   min_sim=None):
+                   min_sim=None, scope="all", glob=None, exclude_glob=None,
+                   dedupe=True):
     r"""Hybrid symbol search: exact tokens (FTS) + meaning (vectors).
 
     A vector hit below `min_sim` (config.MIN_VECTOR_SIM) is dropped, and a hit
@@ -269,32 +275,56 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
     hits that already cleared `min_sim` are kept, so a reworded question does not
     come back empty when meaning did match. `via` and `sim` say how each hit was
     found: the RRF `score` is rank fusion, not confidence.
+
+    Scoping: `scope` restricts to test/bench/fixture paths ("tests"), excludes
+    them ("source") or keeps everything ("all", the default); `glob` and
+    `exclude_glob` filter root-relative paths with the same semantics as
+    text_search's glob. Both run in SQL, so filtered candidates never reach the
+    fusion. In the default ranking hits on test-like paths are scaled by
+    config.CODE_TEST_PENALTY — visible, but below comparable source hits. With
+    `dedupe` (default) hits sharing a symbol name collapse to the best one, so
+    an implementation wins over a same-named test helper.
     """
+    if scope not in ("all", "source", "tests"):
+        raise ValueError("scope must be 'all', 'source' or 'tests'")
     want = max(k * 4, 24)
     if min_sim is None:
         min_sim = config.MIN_VECTOR_SIM
+    # Path conditions, shared by the FTS and vector branches.
+    path_conds = []
+    if path_filter:
+        pattern, escape = like_contains(path_filter)
+        path_conds.append(("file LIKE ? ESCAPE ?", [pattern, escape]))
+    if scope != "all":
+        frag = "file REGEXP ?" if scope == "tests" else "NOT (file REGEXP ?)"
+        path_conds.append((frag, [config.TEST_PATH_RE.pattern]))
+    if glob:
+        path_conds.append(("file REGEXP ?", [_anchored_glob(glob)]))
+    if exclude_glob:
+        path_conds.append(("NOT (file REGEXP ?)", [_anchored_glob(exclude_glob)]))
     clauses = []
     args = []
     if lang:
         clauses.append("lang = ?")
         args.append(lang)
-    if path_filter:
-        pattern, escape = like_contains(path_filter)
-        clauses.append("file LIKE ? ESCAPE ?")
-        args.extend((pattern, escape))
+    for frag, sub in path_conds:
+        clauses.append(frag)
+        args.extend(sub)
     where = " AND ".join(clauses) if clauses else None
     vec_clauses = []
+    vec_args = []
     if lang:
         vec_clauses.append(
             "id IN (SELECT sym.id FROM sym JOIN file ON sym.file = file.path "
             "WHERE file.lang = ?)")
-    if path_filter:
-        vec_clauses.append(
-            "id IN (SELECT sym.id FROM sym WHERE file LIKE ? ESCAPE ?)")
+        vec_args.append(lang)
+    for frag, sub in path_conds:
+        vec_clauses.append("id IN (SELECT sym.id FROM sym WHERE %s)" % frag)
+        vec_args.extend(sub)
     vec_where = " AND ".join(vec_clauses) if vec_clauses else None
     if use_embed:
         fts = _fts(con, "sym_fts", query, want, where, args)
-        vec_scored = _vec(con, "sym_vec", query, want, vec_where, args, min_sim,
+        vec_scored = _vec(con, "sym_vec", query, want, vec_where, vec_args, min_sim,
                           return_scores=True)
         vec = [rid for _, rid in vec_scored]
         ranks = [fts, vec]
@@ -322,14 +352,28 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
             if not (query_words & own) and sims.get(rid, 0.0) < config.MIN_VECTOR_STRONG_SIM:
                 if not thin:
                     continue
-        item = {"id": rid, "score": round(score, 4), "via": via,
-                "sim": round(sims[rid], 3) if rid in sims else None,
-                "file": row[0], "qual": row[1], "kind": row[2], "start": row[3],
-                "end": row[4], "sig": row[5], "doc": row[6]}
-        out.append(item)
-        if len(out) >= k:
-            break
-    return _annotate(con, out)
+        out.append({"id": rid, "score": round(score, 4), "via": via,
+                    "sim": round(sims[rid], 3) if rid in sims else None,
+                    "file": row[0], "qual": row[1], "kind": row[2], "start": row[3],
+                    "end": row[4], "sig": row[5], "doc": row[6]})
+    # Test/bench/fixture paths stay visible in the default ranking, but sink
+    # below comparable source hits. scope has already filtered in SQL, so only
+    # "all" needs the penalty.
+    if scope == "all":
+        for item in out:
+            if config.is_test_path(item["file"]):
+                item["score"] = round(item["score"] * config.CODE_TEST_PENALTY, 4)
+        out.sort(key=lambda it: it["score"], reverse=True)
+    if dedupe:
+        seen = set()
+        kept = []
+        for item in out:
+            name = item["qual"].rsplit(".", 1)[-1]
+            if name not in seen:
+                seen.add(name)
+                kept.append(item)
+        out = kept
+    return _annotate(con, out[:k])
 
 
 def symbol_by_name(con, name, k=8, path_filter=None):

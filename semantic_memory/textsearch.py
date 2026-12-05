@@ -39,40 +39,6 @@ def _compile_matcher(pattern, regex, case_sensitive):
     return lambda text: low in text.lower()
 
 
-def _glob_to_regex(glob):
-    """User glob → regex on the root-relative path.
-
-    `**` crosses directory separators, `*` and `?` do not. A glob without a
-    separator ("*.yml") matches at any depth, like a basename pattern.
-    """
-    glob = str(glob).replace("\\", "/")
-    while glob.startswith("./"):
-        glob = glob[2:]
-    glob = glob.lstrip("/")
-    out = []
-    i = 0
-    while i < len(glob):
-        if glob.startswith("**/", i):
-            out.append("(?:[^/]+/)*")
-            i += 3
-        elif glob.startswith("**", i):
-            out.append(".*")
-            i += 2
-        elif glob[i] == "*":
-            out.append("[^/]*")
-            i += 1
-        elif glob[i] == "?":
-            out.append("[^/]")
-            i += 1
-        else:
-            out.append(re.escape(glob[i]))
-            i += 1
-    pat = "".join(out)
-    if "/" not in glob:
-        pat = "(?:[^/]*/)*" + pat
-    return re.compile(pat + "$")
-
-
 def _translate_gitignore(pat):
     """One gitignore pattern body → regex source; `/`-free parts match any depth."""
     out = []
@@ -298,7 +264,7 @@ def search(root, pattern, literal=True, regex=False, path=None, glob=None,
         if only is None:
             raise TextSearchError("path escapes the project root: %r" % path)
     matcher = _compile_matcher(pattern, bool(regex), bool(case_sensitive))
-    glob_re = _glob_to_regex(glob) if glob else None
+    glob_re = config.glob_regex(glob) if glob else None
 
     matches = []
     files = set()

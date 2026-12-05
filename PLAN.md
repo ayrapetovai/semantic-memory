@@ -484,7 +484,7 @@ Be careful not to mix facts and code in one ranked list unless the answer format
 1. Done — added `text_search` (separate tool, P0.1).
 2. Done — added preview/snippet support to `code_search` (P0.2).
 3. Done — added actionable stale hints and freshness fields (P0.3).
-4. Add path glob/scoping and better ranking diversity.
+4. Done — added path glob/scoping, test demotion and name dedupe (P0.4).
 5. Update tool descriptions, README, and CHANGELOG.
 6. Expand benchmark suite with grep-equivalent tasks.
 7. Reduce vector-search cost.

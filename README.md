@@ -485,7 +485,15 @@ so the next step is always explicit. A stale file refreshes with
 `previewLines` (1-12) and `previewTopN` (1-3): the first source lines of the top
 hits are attached to the answer, so "how is this implemented?" is often one call.
 Stale files preview the indexed snapshot, `compact` suppresses previews, and the
-default answer stays compact (no preview). `symbol` returns
+default answer stays compact (no preview).
+Scoping: `scope` is `all` (default), `source` or `tests` — test/bench/fixture
+paths (`tests/`, `test_*.py`, `*.spec.ts`, `conftest.py`, …) are deprioritized
+in the default ranking but stay visible; `scope: "tests"` searches only them,
+`scope: "source"` excludes them. `glob`/`excludeGlob` filter root-relative paths
+with the same syntax as `text_search` (`*` stays inside a directory, `**`
+crosses, `*.py` matches at any depth). `dedupe` (default true) collapses hits
+sharing a symbol name to the best one, so an implementation outranks a
+same-named test helper; `dedupe: false` keeps every match. `symbol` returns
 only a header, signature and doc by default; `body: true` (or `body: "full"`)
 adds the indexed body, `maxLines` caps it, and `lines: [start, end]` selects
 absolute file lines clamped to the symbol — stale files show `[snapshot]` and a

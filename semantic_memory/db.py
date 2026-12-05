@@ -6,9 +6,18 @@ separate tables, so code search does not interfere with fact search.
 """
 
 import os
+import re
 import sqlite3
 
 from . import config
+
+
+def _regexp(pattern, value):
+    """SQLite REGEXP operator: 1 when re.search finds `pattern` in `value`."""
+    if pattern is None or value is None:
+        return None
+    return 1 if re.search(pattern, value) else 0
+
 
 # Index databases hold only derived data: facts are rebuilt from memory/*.md and
 # code is reindexed from the worktree. A schema from another version is therefore
@@ -83,6 +92,7 @@ def connect(db_path=None):
     if parent:
         os.makedirs(parent, exist_ok=True)
     con = sqlite3.connect(path)
+    con.create_function("regexp", 2, _regexp)
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA busy_timeout=5000")
     if _schema_version(con) != SCHEMA_VERSION:

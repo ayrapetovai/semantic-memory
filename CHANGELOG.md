@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **code_search scoping and ranking**: optional `scope` (`all` default,
+  `source`, `tests`), `glob`/`excludeGlob` (same syntax as `text_search`) and
+  `dedupe` (default true). Test/bench/fixture paths (`tests/`, `test_*.py`,
+  `*.spec.ts`, `conftest.py`, …) are deprioritized in the default ranking —
+  visible, but below comparable source hits — and `scope` filters them in SQL
+  before rank fusion. `dedupe` collapses hits sharing a symbol name to the
+  best one, so an implementation outranks a same-named test helper. The CLI
+  gains `--scope`, `--glob`, `--exclude-glob` and `--no-dedupe`.
 - **Actionable staleness**: stale results now say what to do. `code_search`,
   `symbol`, `callers`, `references`, `file_outline` and `project_map` append one
   line per stale file — `stale: file changed since index; call

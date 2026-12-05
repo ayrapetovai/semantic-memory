@@ -3,6 +3,8 @@ r"""semantic-memory CLI.
   python -m semantic_memory.cli index [path] [--force]     index code under the root
   python -m semantic_memory.cli serve                      MCP server on stdio
   python -m semantic_memory.cli code "hybrid search" [-k 8] [--lang python] [--path sub]
+                                       [--scope all|source|tests] [--glob G]
+                                       [--exclude-glob G] [--no-dedupe]
   python -m semantic_memory.cli symbol Class.method        symbol body
   python -m semantic_memory.cli callers name | callees name | refs name
   python -m semantic_memory.cli outline path               file outline
@@ -40,6 +42,16 @@ def main(argv=None):
     parser.add_argument("--topic", default=None, help="fact topic")
     parser.add_argument("--lang", default=None, help="filter by language")
     parser.add_argument("--path", default=None, help="filter by path substring")
+    parser.add_argument("--scope", default=None, choices=["all", "source", "tests"],
+                        help="code: all (default, test/bench hits deprioritized), "
+                             "source (no test/bench/fixture paths) or tests (only them)")
+    parser.add_argument("--glob", default=None,
+                        help="code: only paths matching the glob ('*' stays inside a "
+                             "directory, '**' crosses; '*.py' matches at any depth)")
+    parser.add_argument("--exclude-glob", default=None,
+                        help="code: exclude paths matching the same glob syntax")
+    parser.add_argument("--no-dedupe", action="store_true",
+                        help="code: keep every hit instead of collapsing same-name symbols")
     parser.add_argument("--no-embed", action="store_true", help="search without vectors")
     parser.add_argument("--compact", action="store_true",
                         help="code: one line per hit, without signature or doc")
@@ -179,7 +191,10 @@ def main(argv=None):
 
     if cmd == "code":
         hits = search.search_symbols(con, args.arg, args.k, args.lang, args.path,
-                                     use_embed=not args.no_embed, min_sim=args.min_sim)
+                                     use_embed=not args.no_embed, min_sim=args.min_sim,
+                                     scope=args.scope or "all", glob=args.glob,
+                                     exclude_glob=args.exclude_glob,
+                                     dedupe=not args.no_dedupe)
         if not hits:
             # the floor only bites when a vector branch ran; --no-embed or a missing
             # model means nothing was filtered, so blaming the floor here is a lie
