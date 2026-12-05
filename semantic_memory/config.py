@@ -73,6 +73,18 @@ MAX_EXTENT_LINES = 400
 MISS_SCAN_FILES = int(os.environ.get("SEMANTIC_MEMORY_MISS_SCAN_FILES", "2000"))
 MISS_SCAN_BYTES = int(os.environ.get("SEMANTIC_MEMORY_MISS_SCAN_BYTES", "200000"))
 
+# text_search bounds: the live walk is capped so one call cannot flood the LLM.
+TEXT_SEARCH_MAX_MATCHES = int(
+    os.environ.get("SEMANTIC_MEMORY_TEXT_MAX_MATCHES", "100"))
+TEXT_SEARCH_MAX_CHARS = int(
+    os.environ.get("SEMANTIC_MEMORY_TEXT_MAX_CHARS", "32768"))
+TEXT_SEARCH_MAX_FILE_BYTES = int(
+    os.environ.get("SEMANTIC_MEMORY_TEXT_MAX_FILE_BYTES", "1000000"))
+# A single line (minified js, a source map) is clipped to this in the output.
+TEXT_SEARCH_LINE_CHARS = 400
+# Bytes sniffed for a NUL to classify a file as binary before searching it.
+TEXT_SEARCH_BINARY_SNIFF = 8192
+
 SKIP_DIRS = {
     ".git", ".venv", "venv", "node_modules", "dist", "build", "out", "target",
     "__pycache__", ".models", ".next", ".cache", ".tox", "vendor", ".idea",

@@ -13,7 +13,7 @@ import json
 import os
 import sys
 
-from . import codeindex, config, db, embed, facts, freshness, search
+from . import codeindex, config, db, embed, facts, freshness, search, textsearch
 
 PROTOCOL = "2024-11-05"
 SERVER = {"name": "semantic-memory", "version": "1.0.0"}
@@ -42,6 +42,39 @@ TOOLS = [
                    "qual [kind] via=...; default false."},
          "format": _FORMAT},
          "required": ["query"]}},
+    {"name": "text_search",
+     "description": "Literal or regex text search over live project files — not the "
+                    "symbol index — with file:line output and optional context lines. "
+                    "Use it for exact strings, config keys, comments, regexes and files "
+                    "code search does not cover (.md, .yaml, .toml). Literal by default, "
+                    "case-insensitive; .gitignore'd files are skipped; hidden files and "
+                    "dot-directories need includeHidden: true.",
+     "inputSchema": {"type": "object", "properties": {
+         "pattern": {"type": "string",
+                     "description": "Text to find: literal by default, a regex with regex: true."},
+         "literal": {"type": "boolean",
+                     "description": "Match the pattern as literal text (the default)."},
+         "regex": {"type": "boolean",
+                   "description": "Compile the pattern as a regex; cannot combine with literal."},
+         "path": {"type": "string",
+                  "description": "Search only under this directory or file, inside the project root."},
+         "glob": {"type": "string",
+                  "description": "Only files whose root-relative path matches: '*' does not cross "
+                                 "'/', '**' does; '*.yml' matches at any depth."},
+         "contextLines": {"type": "integer",
+                          "description": "Lines of context before and after each match, up to 20."},
+         "maxMatches": {"type": "integer",
+                        "description": "Stop after this many matches, default 100; the answer "
+                                       "is bounded, not exhaustive."},
+         "maxBytes": {"type": "integer",
+                      "description": "Skip files larger than this many bytes, default 1000000."},
+         "includeHidden": {"type": "boolean",
+                           "description": "Also search dot-directories and dot-files, except .git "
+                                          "(default false)."},
+         "caseSensitive": {"type": "boolean",
+                           "description": "Respect case (default false)."},
+         "format": _FORMAT},
+         "required": ["pattern"]}},
     {"name": "batch",
      "description": "Run up to 8 tool calls in one request under a shared output "
                     "budget. Each call reports its own errors; batch cannot be nested.",
@@ -441,6 +474,55 @@ def _h_code_search(con, args):
     return ToolResult({"query": query, "hits": hits}, "\n".join(parts))
 
 
+def _text_search_text(result):
+    """file:line matches with ripgrep-style context (`NN-` lines, `--` blocks)."""
+    matches = result["matches"]
+    if not matches:
+        return ("No matches for %r in live files.\n"
+                "Hints: literal is the default (pass regex: true for a pattern); case "
+                "is ignored unless caseSensitive; .gitignore'd files are always skipped, "
+                "hidden ones need includeHidden: true." % result["pattern"])
+    blocks = []
+    for m in matches:
+        rows = ["%s:%d- %s" % (m["file"], c["n"], c["text"]) for c in m["before"]]
+        rows.append("%s:%d: %s" % (m["file"], m["line"], m["text"]))
+        rows += ["%s:%d- %s" % (m["file"], c["n"], c["text"]) for c in m["after"]]
+        blocks.append("\n".join(rows))
+    noun = "match" if result["count"] == 1 else "matches"
+    fnoun = "file" if result["files"] == 1 else "files"
+    summary = "%d %s in %d %s" % (result["count"], noun, result["files"], fnoun)
+    if result["truncated"]:
+        why = {"maxMatches": "maxMatches cap",
+               "maxChars": "output character cap"}.get(result.get("stopReason"), "cap")
+        summary += " [truncated: %s]" % why
+    return "\n--\n".join(blocks) + "\n" + summary
+
+
+def _h_text_search(con, args):
+    """Live text search: the index is not touched, so it works before any index
+    exists and over files code search cannot see (config keys, docs, dot-files)."""
+    pattern = args.get("pattern")
+    if not isinstance(pattern, str) or not pattern:
+        msg = "text_search: 'pattern' is required."
+        return ToolResult({"matches": [], "message": msg}, msg)
+    try:
+        result = textsearch.search(
+            root(), pattern,
+            literal=bool(args.get("literal")),
+            regex=bool(args.get("regex")),
+            path=args.get("path"),
+            glob=args.get("glob"),
+            context_lines=args.get("contextLines"),
+            max_matches=args.get("maxMatches"),
+            max_bytes=args.get("maxBytes"),
+            include_hidden=bool(args.get("includeHidden")),
+            case_sensitive=bool(args.get("caseSensitive")))
+    except textsearch.TextSearchError as exc:
+        msg = str(exc)
+        return ToolResult({"pattern": pattern, "matches": [], "message": msg}, msg)
+    return ToolResult(result, _text_search_text(result))
+
+
 def _h_symbol(con, args):
     name = args.get("name", "")
     found = search.symbol_by_name(con, name, path_filter=args.get("path"))
@@ -774,6 +856,7 @@ def _h_batch(con, args):
 
 HANDLERS = {
     "code_search": _h_code_search,
+    "text_search": _h_text_search,
     "symbol": _h_symbol,
     "callers": _h_callers,
     "callees": _h_callees,

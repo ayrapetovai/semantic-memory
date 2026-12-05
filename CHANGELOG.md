@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **text_search**: new MCP tool (count is now 17) — literal (default) or regex
+  search over live project files with `file:line` output, `contextLines`,
+  `path`/`glob` scoping and caps (`maxMatches` 100, 32 KB output budget, 1 MB
+  per file, long lines clipped). Honors `.gitignore` and `config.SKIP_DIRS`;
+  hidden paths need `includeHidden: true`; binary files are skipped. It never
+  touches the index, so it works on a fresh checkout before anything is indexed.
 - **Index location (breaking)**: per-root code indexes live in the XDG cache
   (`$XDG_CACHE_HOME/semantic-memory/<root-hash>/<root-hash>.db`), never in the
   worktree. Support for a legacy `<root>/.indexes/<root-hash>.db` is removed: it

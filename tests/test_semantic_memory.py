@@ -259,9 +259,9 @@ class SemanticMemoryTest(unittest.TestCase):
         stats = mcp_server.call_tool(self.con, "index_stats", {})
         self.assertIn("files", stats)
         self.assertIn("symbols with a vector", stats)
-        # 13 + batch, plus Phase 5 topics_list and facts_list.
-        self.assertEqual(len(mcp_server.TOOLS), 16)
-        self.assertEqual({"facts_list", "topics_list"}
+        # 13 + batch, plus Phase 5 topics_list and facts_list, plus text_search.
+        self.assertEqual(len(mcp_server.TOOLS), 17)
+        self.assertEqual({"facts_list", "topics_list", "text_search"}
                          - {t["name"] for t in mcp_server.TOOLS}, set())
 
     def test_mcp_json_format(self):

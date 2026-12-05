@@ -39,6 +39,11 @@ This applies to every read tool, including `code_search`, `symbol`, `callers`, `
 
 ### P0.1 Add literal/regex text search
 
+**Status: done** — implemented as a separate `text_search` tool (17th tool) in
+`semantic_memory/textsearch.py`: literal default, case-insensitive, basic
+`.gitignore` support, hidden paths behind `includeHidden`, caps at 100 matches /
+32 KB output / 1 MB per file.
+
 **Problem**
 
 `code_search` cannot reliably answer exact text queries:
@@ -471,7 +476,7 @@ Be careful not to mix facts and code in one ranked list unless the answer format
 
 ## Implementation order
 
-1. Add `text_search`, or extend `code_search` with literal/regex mode.
+1. Done — added `text_search` (separate tool, P0.1).
 2. Add preview/snippet support to `code_search`.
 3. Add actionable stale hints and freshness fields.
 4. Add path glob/scoping and better ranking diversity.

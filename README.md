@@ -64,8 +64,8 @@ Measured head-to-head on this repo (34 files, 244 symbols):
 
 Two limits come out of the same test: test and benchmark symbols crowd out
 implementation files for literal questions (narrow with `--path semantic_memory/`),
-and dot-directories are skipped unless whitelisted (`.opencode`, `.github`), so
-`rg --hidden` is still the way to search the plugin itself.
+and the symbol index skips dot-directories unless whitelisted (`.opencode`,
+`.github`) — `text_search` with `includeHidden: true` (or `rg --hidden`) covers them.
 
 The honest comparison:
 
@@ -81,9 +81,10 @@ are code recall@5 **1.00**, MRR **0.97**, facts precision@5 **0.94**, nonsense
 queries **0** injected facts and warm recall p95 **~7 ms**. Those numbers describe a
 17-symbol fixture, not a production monorepo: below 50k symbols vector search is a
 brute-force NumPy scan, and non-Python parsing is brace-based and approximate.
-Use grep for exact identifiers, config strings and dot-directories; use this tool
-for "where/how does X work" when you do not know the vocabulary, for the call graph,
-and for decisions that must survive between sessions. LSP still wins on large repos.
+Use grep — or `text_search` for exact identifiers, config strings and regexes inside
+the project — for exact text; use this tool for "where/how does X work" when you do
+not know the vocabulary, for the call graph, and for decisions that must survive
+between sessions. LSP still wins on large repos.
 
 ## Install
 
@@ -461,11 +462,17 @@ Get-Content tests/mcp_requests.jsonl | .venv\Scripts\python.exe -m semantic_memo
 cat tests/mcp_requests.jsonl | .venv/bin/python -m semantic_memory.mcp
 ```
 
-Tools (16): `code_search`, `batch`, `symbol`, `callers`, `callees`, `references`,
-`file_outline`, `file_read`, `project_map`, `topics_list`, `facts_list`,
+Tools (17): `code_search`, `text_search`, `batch`, `symbol`, `callers`, `callees`,
+`references`, `file_outline`, `file_read`, `project_map`, `topics_list`, `facts_list`,
 `facts_search`, `facts_add`, `memory_lint`, `index_rebuild`, `index_stats`. Read tools
 also accept `format: "json"`, which returns the structured data the text is rendered
 from; write tools stay text-only.
+`text_search` is the grep-shaped tool: literal (default) or regex search over live
+files with `file:line` output and `contextLines`, scoped by `path`/`glob`, capped at
+`maxMatches` (100) and a 32 KB output budget, skipping files over `maxBytes`
+(1 MB), binary files and `.gitignore`'d paths; hidden files and dot-directories
+need `includeHidden: true`. It never touches the index, so it works on a fresh
+checkout before anything is indexed.
 `code_search` accepts `lang`,
 `path`, `minSim`, `useEmbed` and `compact` (one line per hit). `symbol` returns
 only a header, signature and doc by default; `body: true` (or `body: "full"`)
@@ -510,7 +517,8 @@ and are not indexed, so both hide them by default; `includeArchive` (CLI
 `#topic:archiveN` so ids of searchable bullets stay stable. A `facts_search` miss
 answers with the topics that exist and the call to try next instead of "No facts
 match the query."
-Practical split: grep for exact identifiers, config strings and dot-directories;
+Practical split: `text_search` for exact identifiers, config strings and regexes in
+live files; grep outside the project root;
 `code_search` for "where/how does X work" without the code's vocabulary;
 `callers`/`callees`/`refs` for the graph; `facts_search` for memory, and
 `topics_list`/`facts_list` to read memory as it is written.
@@ -535,6 +543,9 @@ Known limits:
   index automatically.
 - Files larger than `config.MAX_FILE_BYTES` and directories from `config.SKIP_DIRS`
   are not indexed.
+- `text_search` walks live files on every call — bounded by `maxMatches`, `maxBytes`
+  and a 32 KB output cap, and it honors `.gitignore` and `config.SKIP_DIRS`, but on
+  very large trees the walk itself still costs.
 - Vector search is a brute-force NumPy scan; above `ANN_WARN` (50 000) symbols
   `index_stats` prints a warning. The optional `vec` extra (`sqlite-vec`) is reserved
   for a future ANN backend; the fallback always works.
