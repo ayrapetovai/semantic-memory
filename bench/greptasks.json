@@ -1,0 +1,33 @@
+{
+  "tasks": [
+    {"id": "config_yaml", "group": "config_key", "pattern": "min_vector_sim",
+     "mode": "literal", "expect": ["config/app.yaml"]},
+    {"id": "config_json", "group": "config_key", "pattern": "timeoutSeconds",
+     "mode": "literal", "expect": ["config/app.json"]},
+    {"id": "config_toml", "group": "config_key", "pattern": "bindAddress",
+     "mode": "literal", "expect": ["config/app.toml"]},
+    {"id": "yaml_regex", "group": "yaml_json_toml", "pattern": "max_retries:\\s*3",
+     "mode": "regex", "expect": ["config/app.yaml"]},
+    {"id": "exact_string", "group": "exact_string", "pattern": "ZZ-4211",
+     "mode": "literal", "expect": ["docs/decisions.md"]},
+    {"id": "markdown_prose", "group": "markdown", "pattern": "ZEBRAFISH-77",
+     "mode": "literal", "expect": ["docs/guide.md"]},
+    {"id": "regex_funcdef", "group": "regex", "pattern": "def load_[a-z_]+",
+     "mode": "regex", "expect": ["src/app.py"]},
+    {"id": "hidden_dir", "group": "hidden_dir", "pattern": "HIDDEN-SPARROW-42",
+     "mode": "literal", "expect": [".hidden/notes.md"], "hidden": true},
+    {"id": "crowding_text", "group": "crowding", "pattern": "def parse_config",
+     "mode": "literal", "expect": ["src/app.py", "tests/test_app.py"]},
+    {"id": "large_file", "group": "large_file", "pattern": "BIGCANARY-9",
+     "mode": "literal", "expect": ["data/big.json"]}
+  ],
+  "stale": {
+    "file": "src/app.py",
+    "old_marker": "OLD_DOC_MARKER",
+    "new_marker": "NEW_DOC_MARKER"
+  },
+  "crowding": {
+    "query": "parse config",
+    "expect_first_file": "src/app.py"
+  }
+}

@@ -431,6 +431,18 @@ This would improve:
 
 ### P2.2 Expand benchmarks against grep
 
+**Status: done** — `bench/greptasks.py` runs 10 tasks (exact string, regex,
+config keys, YAML/JSON/TOML, markdown, hidden directory, large fixture,
+crowded name) plus a stale-index group and a crowding-ranking group, driving
+`text_search`/`code_search` through the real MCP handlers and rg or GNU grep
+against the same copied fixture tree. The report covers recall@k, MRR, token
+count, latency, false positives and first-call evidence (one tool call is
+enough to answer). `bench/test_greptasks.py` is the CI gate: recall@k/MRR 1.0
+per task, zero false positives, token p95 ≤ 200, latency p95 < 2 s, stale hits
+flagged with live text showing the new content, implementation ranked above
+its test double. Fixtures live outside `config.SKIP_DIRS` (`docs/`, `data/`)
+because `memory/` and `vendor/` are skipped by design.
+
 **Problem**
 
 Current quality gates measure symbol recall, facts precision, latency, and some head-to-head comparisons. They do not fully measure the actual coding-agent workflows where grep wins.
@@ -516,7 +528,7 @@ Be careful not to mix facts and code in one ranked list unless the answer format
 3. Done — added actionable stale hints and freshness fields (P0.3).
 4. Done — added path glob/scoping, test demotion and name dedupe (P0.4).
 5. Done — updated tool descriptions, README and CHANGELOG (P1.2).
-6. Expand benchmark suite with grep-equivalent tasks.
+6. Done — grep-equivalent task suite, MCP-vs-grep report and CI gate (P2.2).
 7. Reduce vector-search cost.
 8. Done — configurable index coverage; hidden and non-code files go through `text_search` (P1.1).
 9. Improve non-Python parsing if dependencies allow.

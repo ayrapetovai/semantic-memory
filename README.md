@@ -38,7 +38,8 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
 - `tests/test_init_plugin.py` — smoke test for plugin delivery into a code root;
   the other `tests/test_*.py` cover retrieval quality, dedupe, fact lifecycle,
   path safety, call graph and index GC.
-- `bench/` — offline retrieval gates (`test_quality.py`) and a reporting-only A/B
+- `bench/` — offline retrieval gates (`test_quality.py`), the grep-equivalent
+  task suite (`greptasks.py` + `test_greptasks.py`) and a reporting-only A/B
   session harness (`ab.py`).
 
 ## Why not just grep
@@ -565,7 +566,13 @@ live files; grep outside the project root;
 Offline gates: `python -m pytest bench/test_quality.py`. The fixtures and expected
 answers live in `bench/fixtures/` and `bench/queries.json`; the gate thresholds are
 code recall@5 ≥ 0.85 / MRR ≥ 0.6, facts precision@5 ≥ 0.80, zero facts for nonsense
-queries, chat excluded and warm recall p95 < 200 ms. `python bench/ab.py --model …`
+queries, chat excluded and warm recall p95 < 200 ms. The grep-equivalent suite:
+`python bench/greptasks.py` reports `text_search` and ripgrep/GNU grep on the same
+10 tasks (exact string, regex, config keys, YAML/JSON/TOML, markdown, hidden
+directory, large fixture, crowded name) plus stale-index and crowding groups,
+measuring recall@k, MRR, tokens, latency, false positives and whether the first
+call already carries the evidence; `python -m pytest bench/test_greptasks.py` turns
+that into a CI gate. `python bench/ab.py --model …`
 runs the reporting-only A/B harness when the `opencode` CLI is installed; results go
 to `bench/results/<date>.md`. CI runs unit tests and the offline gates on Linux and
 Windows with Python 3.10/3.12, plus `ruff check` and the plugin helper tests.

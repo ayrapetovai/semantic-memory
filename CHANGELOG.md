@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Grep-equivalent benchmark suite (P2.2)**: `bench/greptasks.py` runs 10 tasks
+  where grep traditionally wins — exact strings, regexes, config keys,
+  YAML/JSON/TOML files, markdown, a hidden directory, a large fixture and a
+  crowded name — plus a stale-index group and a crowding-ranking group. Both
+  sides run against the same copied fixture tree: the MCP side drives the real
+  `text_search`/`code_search` handlers, the grep side shells out to ripgrep or
+  GNU grep. The report covers recall@k, MRR, token count, latency, false
+  positives and whether the first call already carries the evidence. The new
+  CI gate `bench/test_greptasks.py` asserts recall@k/MRR 1.0 per task, zero
+  false positives, token p95 ≤ 200, latency p95 < 2 s, flagged stale hits with
+  live text, and the implementation ranked above its test double; the grep
+  comparison is skipped when neither rg nor grep is on PATH.
 - **Tool descriptions clarify limits (P1.2)**: `code_search` now says exact
   literals, regexes and config keys belong to `text_search`; `references` is
   indexed symbol-reference search, not text search; `file_outline` and

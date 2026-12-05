@@ -1,0 +1,4 @@
+# Fixture application settings.
+min_vector_sim: 0.45
+max_retries: 3
+index_root: .
