@@ -132,6 +132,8 @@ def main(argv=None):
                 print("  %s" % path)
         for warning in search.stats_warnings(st):
             print(warning)
+        if config.coverage_note():
+            print("index coverage: " + config.coverage_note())
         return 0
 
     if cmd == "add":
@@ -203,8 +205,8 @@ def main(argv=None):
                    else "no symbols above the relevance floor")
             print("%s: rephrase it, narrow the tree with `--path`, "
                   "or look the name up with `symbol`" % why)
-            print("hint: among dot-directories only .opencode and .github are indexed; "
-                  "use `rg --hidden` for the rest")
+            print("hint: %s; use `rg --hidden` for the rest"
+                  % config.dot_dirs_note())
             return 0
         for s in hits:
             if args.compact:

@@ -73,6 +73,7 @@ class SemanticMemoryTest(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls.con.close()
         os.chdir(cls._cwd)
 
     def test_index_counts(self):
@@ -430,6 +431,7 @@ class SemanticMemoryTest(unittest.TestCase):
         old_index_dir = os.environ.get("SEMANTIC_MEMORY_INDEX_DIR")
         index_dir = os.path.join(_TMP, "indexes")
         other = tempfile.mkdtemp()
+        con_b = con_a = con_b2 = None
         try:
             config.DB = None
             os.environ["SEMANTIC_MEMORY_INDEX_DIR"] = index_dir
@@ -453,6 +455,9 @@ class SemanticMemoryTest(unittest.TestCase):
             con_b2 = db.connect(config.db_path(other))
             self.assertEqual(con_b2.execute("SELECT COUNT(*) FROM file").fetchone()[0], 1)
         finally:
+            for con in (con_b, con_a, con_b2):
+                if con is not None:
+                    con.close()
             config.DB = old_db
             if old_index_dir is None:
                 os.environ.pop("SEMANTIC_MEMORY_INDEX_DIR", None)
@@ -469,6 +474,7 @@ class SemanticMemoryTest(unittest.TestCase):
         with open(os.path.join(other, "other.py"), "w", encoding="utf-8") as f:
             f.write("def other_tool():\n    return 2\n")
         os.chdir(other)
+        con = None
         try:
             con = mcp_server.open_db()
             stats = mcp_server.call_tool(con, "index_stats", {})
@@ -478,6 +484,8 @@ class SemanticMemoryTest(unittest.TestCase):
             outline = mcp_server.call_tool(con, "file_outline", {"path": "src/service.py"})
             self.assertIn("not indexed", outline)
         finally:
+            if con is not None:
+                con.close()
             os.chdir(_TMP)
             codeindex.index_root(self.con, _TMP)  # restore the shared index for the other tests
 

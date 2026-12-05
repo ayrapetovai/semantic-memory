@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Configurable index coverage (P1.1)**: the symbol walk honours optional
+  include/exclude globs — `SEMANTIC_MEMORY_INDEX_INCLUDE` /
+  `SEMANTIC_MEMORY_INDEX_EXCLUDE` (same glob syntax as `text_search`, exclude
+  wins) — plus `SEMANTIC_MEMORY_INDEX_DOT_DIRS` (which hidden directories are
+  indexed; empty means none) and `SEMANTIC_MEMORY_INDEX_EXT` (extra
+  `.ext=language` pairs). Re-indexing drops files that fall out of coverage,
+  partial rebuilds respect the globs, `index_stats` reports the active globs,
+  and the empty-result hint lists the real dot-directories instead of a fixed
+  pair. Everything the index does not take stays `text_search`'s job.
 - **code_search scoping and ranking**: optional `scope` (`all` default,
   `source`, `tests`), `glob`/`excludeGlob` (same syntax as `text_search`) and
   `dedupe` (default true). Test/bench/fixture paths (`tests/`, `test_*.py`,

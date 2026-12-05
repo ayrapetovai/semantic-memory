@@ -32,8 +32,27 @@ def _eligible_file(path):
         return False
 
 
+def _coverage_ok(rel_path):
+    """Whether a walk-relative path passes the configured coverage globs.
+
+    config.INDEX_EXCLUDE_RES removes matches; config.INDEX_INCLUDE_RES keeps
+    only matches when set (exclude wins). Both are empty by default, so the
+    default walk is unchanged.
+    """
+    if any(rx.match(rel_path) for rx in config.INDEX_EXCLUDE_RES):
+        return False
+    if config.INDEX_INCLUDE_RES and not any(
+            rx.match(rel_path) for rx in config.INDEX_INCLUDE_RES):
+        return False
+    return True
+
+
 def _walk_code(root):
-    """Yield eligible code files under root in a stable order."""
+    """Yield eligible code files under root in a stable order.
+
+    Applies the directory gates (SKIP_DIRS, ALLOW_DOT_DIRS) and the configured
+    include/exclude coverage globs (config.INDEX_*_RES).
+    """
     root = os.path.abspath(root)
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(
@@ -42,12 +61,12 @@ def _walk_code(root):
             and (not d.startswith(".") or d in config.ALLOW_DOT_DIRS))
         for name in sorted(filenames):
             full = os.path.join(dirpath, name)
-            if _eligible_file(full):
+            if _eligible_file(full) and _coverage_ok(rel(full, root)):
                 yield full
 
 
 def iter_code(root):
-    """Files worth indexing (languages from config.CODE_EXT)."""
+    """Files worth indexing (languages from config.CODE_EXT, coverage globs)."""
     return sorted(_walk_code(root))
 
 
@@ -56,6 +75,8 @@ def index_targets(root, sub=None):
 
     `sub` may name a directory or a single source file. A missing path yields an
     empty list so an explicit rebuild reports "no changes" instead of crashing.
+    Coverage globs apply to both: a file they exclude is not rebuildable even
+    when named explicitly.
     """
     if not sub:
         return iter_code(root)
@@ -64,7 +85,10 @@ def index_targets(root, sub=None):
         raise ValueError("path escapes the project root: %r" % sub)
     if os.path.isdir(full):
         return iter_code(full)
-    return [full] if os.path.isfile(full) and _eligible_file(full) else []
+    if (os.path.isfile(full) and _eligible_file(full)
+            and _coverage_ok(rel(full, root))):
+        return [full]
+    return []
 
 
 def _now_iso():

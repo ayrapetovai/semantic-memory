@@ -29,7 +29,9 @@ TOOLS = [
                     "Returns symbols (functions, classes, methods) with file and "
                     "line numbers. Use it first when you need to find where a "
                     "function or mechanism is implemented. Test/bench/fixture hits "
-                    "are deprioritized by default; scope and glob narrow the search.",
+                    "are deprioritized by default; scope and glob narrow the search. "
+                    "Only source files are indexed; for config keys, docs or any "
+                    "non-code file use text_search.",
      "inputSchema": {"type": "object", "properties": {
          "query": {"type": "string", "description": "Query: a name, part of a name, or a description of the mechanism."},
          "k": {"type": "integer", "description": "Number of results, defaults to 8."},
@@ -535,8 +537,7 @@ def _h_code_search(con, args):
                                  dedupe=bool(args.get("dedupe", True)))
     if not hits:
         # without vectors nothing was filtered, so the floor is not the reason
-        hint = (" Among dot-directories only .opencode and .github are indexed: "
-                "use grep --hidden for the rest.")
+        hint = " %s: use grep --hidden for the rest." % config.dot_dirs_note()
         if not embed.available() or not use_embed:
             msg = ("No symbols match the query on exact tokens. Rephrase it, "
                    "narrow with `path`, or use `symbol` with an exact name."
@@ -889,6 +890,8 @@ def _h_index_stats(con, args):
                      % (st["staleFiles"], st["missingFiles"]))
     if st["unindexedFiles"]:
         extra.append("  unindexed: %d file(s)" % st["unindexedFiles"])
+    if config.coverage_note():
+        extra.append("  index coverage: " + config.coverage_note())
     if extra:
         text += "\n" + "\n".join(extra)
     return ToolResult(dict(st, warnings=warnings), text)

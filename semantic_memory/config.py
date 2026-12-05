@@ -95,6 +95,17 @@ TEXT_SEARCH_LINE_CHARS = 400
 # Bytes sniffed for a NUL to classify a file as binary before searching it.
 TEXT_SEARCH_BINARY_SNIFF = 8192
 
+def _env_list(name, default=()):
+    """Comma-separated env var → list of stripped, non-empty entries.
+
+    Unset falls back to `default`; a set-but-empty value means "no entries".
+    """
+    raw = os.environ.get(name)
+    if raw is None:
+        return list(default)
+    return [p.strip() for p in raw.split(",") if p.strip()]
+
+
 SKIP_DIRS = {
     ".git", ".venv", "venv", "node_modules", "dist", "build", "out", "target",
     "__pycache__", ".models", ".next", ".cache", ".tox", "vendor", ".idea",
@@ -103,7 +114,18 @@ SKIP_DIRS = {
 # Hidden directories worth indexing anyway: project code kept under a dot-directory
 # (the OpenCode plugin, CI helpers) is otherwise invisible to code search. Every
 # other dot-directory is still skipped, plus everything in SKIP_DIRS.
-ALLOW_DOT_DIRS = {".opencode", ".github"}
+# SEMANTIC_MEMORY_INDEX_DOT_DIRS overrides the list; an empty value indexes none.
+ALLOW_DOT_DIRS = set(_env_list("SEMANTIC_MEMORY_INDEX_DOT_DIRS",
+                               (".opencode", ".github")))
+
+
+def dot_dirs_note():
+    """Which dot-directories the index covers, for empty-result hints."""
+    if not ALLOW_DOT_DIRS:
+        return "No dot-directories are indexed"
+    names = ", ".join(sorted(ALLOW_DOT_DIRS))
+    return "Among dot-directories only %s %s indexed" % (
+        names, "is" if len(ALLOW_DOT_DIRS) == 1 else "are")
 SKIP_SUFFIXES = {".min.js", ".min.css", ".map", ".bundle.js", ".lock", ".svg",
                  ".png", ".jpg", ".jpeg", ".gif", ".ico", ".woff", ".woff2",
                  ".pdf", ".zip", ".log"}
@@ -116,6 +138,27 @@ CODE_EXT = {
     ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp",
     ".hpp": "cpp", ".rb": "ruby", ".php": "php",
 }
+
+
+def _env_ext_map(name):
+    """SEMANTIC_MEMORY_INDEX_EXT: `.ext=language` pairs, leading dot optional.
+
+    Extra extensions let the symbol index cover languages beyond CODE_EXT.
+    A language with no dedicated parser falls back to generic line-based
+    parsing, so these are best-effort definitions, not full grammars.
+    """
+    out = {}
+    for pair in _env_list(name):
+        ext, _, lang = pair.partition("=")
+        ext, lang = ext.strip().lower(), lang.strip()
+        if ext and not ext.startswith("."):
+            ext = "." + ext
+        if ext.startswith(".") and lang:
+            out[ext] = lang
+    return out
+
+
+CODE_EXT.update(_env_ext_map("SEMANTIC_MEMORY_INDEX_EXT"))
 
 
 def safe_path(root, rel):
@@ -172,6 +215,28 @@ def glob_regex(glob):
     if "/" not in glob:
         pat = "(?:[^/]*/)*" + pat
     return re.compile(pat + "$")
+
+
+# Symbol-index coverage: optional comma-separated globs with the same syntax
+# as text_search's glob, matched against paths relative to the walked root.
+# INCLUDE narrows the walk to matching paths, EXCLUDE removes them (exclude
+# wins). Unset or empty means no restriction; the directory gates (SKIP_DIRS,
+# ALLOW_DOT_DIRS) still apply. text_search ignores these: it is the broad
+# coverage layer for everything the symbol index does not take.
+INDEX_INCLUDE_GLOBS = _env_list("SEMANTIC_MEMORY_INDEX_INCLUDE")
+INDEX_EXCLUDE_GLOBS = _env_list("SEMANTIC_MEMORY_INDEX_EXCLUDE")
+INDEX_INCLUDE_RES = [glob_regex(g) for g in INDEX_INCLUDE_GLOBS]
+INDEX_EXCLUDE_RES = [glob_regex(g) for g in INDEX_EXCLUDE_GLOBS]
+
+
+def coverage_note():
+    """Human-readable active include/exclude globs, or "" when unset."""
+    parts = []
+    if INDEX_INCLUDE_GLOBS:
+        parts.append("include: " + ", ".join(INDEX_INCLUDE_GLOBS))
+    if INDEX_EXCLUDE_GLOBS:
+        parts.append("exclude: " + ", ".join(INDEX_EXCLUDE_GLOBS))
+    return "; ".join(parts)
 
 
 # Paths that look like tests, benchmarks or fixtures. code_search deprioritizes

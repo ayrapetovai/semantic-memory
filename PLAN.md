@@ -252,6 +252,14 @@ Recommended default:
 
 ### P1.1 Expand coverage beyond code symbols
 
+**Status: done** — `text_search` (P0.1) is the coverage layer for non-symbol
+files. The symbol index gained configurable coverage: include/exclude globs
+(`SEMANTIC_MEMORY_INDEX_INCLUDE`/`SEMANTIC_MEMORY_INDEX_EXCLUDE`), hidden
+directories (`SEMANTIC_MEMORY_INDEX_DOT_DIRS`) and extra extensions
+(`SEMANTIC_MEMORY_INDEX_EXT`). The walk, partial rebuilds and the unindexed
+report all honour the globs; re-indexing drops newly uncovered files; the
+split is documented in the README and reported by `index_stats`.
+
 **Problem**
 
 The symbol index intentionally searches code symbols, but LLMs often ask about project files that are not symbol-indexed:
@@ -488,7 +496,7 @@ Be careful not to mix facts and code in one ranked list unless the answer format
 5. Update tool descriptions, README, and CHANGELOG.
 6. Expand benchmark suite with grep-equivalent tasks.
 7. Reduce vector-search cost.
-8. Improve coverage for hidden and non-code files.
+8. Done — configurable index coverage; hidden and non-code files go through `text_search` (P1.1).
 9. Improve non-Python parsing if dependencies allow.
 10. Improve large-scale vector scalability.
 

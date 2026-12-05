@@ -66,7 +66,8 @@ Measured head-to-head on this repo (34 files, 244 symbols):
 Two limits come out of the same test: test and benchmark symbols crowd out
 implementation files for literal questions (narrow with `--path semantic_memory/`),
 and the symbol index skips dot-directories unless whitelisted (`.opencode`,
-`.github`) — `text_search` with `includeHidden: true` (or `rg --hidden`) covers them.
+`.github` by default; `SEMANTIC_MEMORY_INDEX_DOT_DIRS` overrides) —
+`text_search` with `includeHidden: true` (or `rg --hidden`) covers them.
 
 The honest comparison:
 
@@ -474,6 +475,19 @@ files with `file:line` output and `contextLines`, scoped by `path`/`glob`, cappe
 (1 MB), binary files and `.gitignore`'d paths; hidden files and dot-directories
 need `includeHidden: true`. It never touches the index, so it works on a fresh
 checkout before anything is indexed.
+**Index coverage.** The symbol index walks the project root and indexes source
+files by extension (python, javascript, typescript, go, rust, java, csharp,
+c/cpp, ruby, php), skipping `SKIP_DIRS` (`.git`, `node_modules`, `venv`,
+`dist`, …) and dot-directories except `.opencode` and `.github`. Coverage is
+configurable with comma-separated environment variables:
+`SEMANTIC_MEMORY_INDEX_INCLUDE` / `SEMANTIC_MEMORY_INDEX_EXCLUDE` take globs
+with the same syntax as `text_search`'s `glob` (exclude wins over include),
+`SEMANTIC_MEMORY_INDEX_DOT_DIRS` replaces the whitelisted hidden directories
+(an empty value indexes none) and `SEMANTIC_MEMORY_INDEX_EXT` adds extensions
+as `.ext=language` pairs. Re-indexing drops files that are no longer covered,
+and `index_stats` (MCP and CLI) prints the active globs when they are not the
+default. Everything the index does not cover — configs, docs, markdown, yaml,
+hidden files — belongs to `text_search`.
 Stale results are actionable, never silent: `code_search`, `symbol`, `callers`,
 `references`, `file_outline` and `project_map` append one line per stale file —
 `stale: file changed since index; call index_rebuild(path="...")` — and the JSON
