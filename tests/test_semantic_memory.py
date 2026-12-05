@@ -612,6 +612,25 @@ class TopicListingTest(unittest.TestCase):
         self.assertNotIn("flow", tool["description"])
 
 
+class ToolDescriptionTest(unittest.TestCase):
+    """Tool descriptions state each tool's boundary (P1.2), so the schema alone
+    tells an LLM which tool to reach for."""
+
+    def test_descriptions_state_their_boundary(self):
+        desc = {t["name"]: t["description"] for t in mcp_server.TOOLS}
+        # code_search: symbols by name/behavior; exact text goes to text_search.
+        self.assertIn("Not for exact literals", desc["code_search"])
+        self.assertIn("use text_search", desc["code_search"])
+        # references: symbol-reference search over the index, not arbitrary text.
+        self.assertIn("symbol-reference search", desc["references"])
+        self.assertIn("not text search", desc["references"])
+        # file_outline and project_map: indexed files only.
+        self.assertIn("indexed file", desc["file_outline"])
+        self.assertIn("may return no outline", desc["file_outline"])
+        self.assertIn("Indexed files only", desc["project_map"])
+        # index_stats: the freshness check before trusting symbol results.
+        self.assertIn("check index freshness before trusting symbol results",
+                      desc["index_stats"])
 
 
 if __name__ == "__main__":

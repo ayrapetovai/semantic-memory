@@ -28,10 +28,11 @@ TOOLS = [
      "description": "Hybrid search over project code: exact tokens + semantics. "
                     "Returns symbols (functions, classes, methods) with file and "
                     "line numbers. Use it first when you need to find where a "
-                    "function or mechanism is implemented. Test/bench/fixture hits "
-                    "are deprioritized by default; scope and glob narrow the search. "
-                    "Only source files are indexed; for config keys, docs or any "
-                    "non-code file use text_search.",
+                    "function or mechanism is implemented, by name, behavior or "
+                    "paraphrase. Not for exact literals, regexes or config keys: "
+                    "use text_search for those and for any non-code file, since "
+                    "only source files are indexed. Test/bench/fixture hits are "
+                    "deprioritized by default; scope and glob narrow the search.",
      "inputSchema": {"type": "object", "properties": {
          "query": {"type": "string", "description": "Query: a name, part of a name, or a description of the mechanism."},
          "k": {"type": "integer", "description": "Number of results, defaults to 8."},
@@ -137,13 +138,19 @@ TOOLS = [
          "format": _FORMAT},
          "required": ["name"]}},
     {"name": "references",
-     "description": "Where the name appears in the project (file:line), including places outside calls.",
+     "description": "Where indexed references to the symbol appear (file:line), "
+                    "including uses outside calls. This is symbol-reference search "
+                    "over the index, not text search: for arbitrary text occurrences "
+                    "use text_search.",
      "inputSchema": {"type": "object", "properties": {
          "name": {"type": "string", "description": "Function, class or method name."},
          "format": _FORMAT},
          "required": ["name"]}},
     {"name": "file_outline",
-     "description": "File map: symbols in order with line ranges and signatures.",
+     "description": "File map: symbols of an indexed file in order with line ranges "
+                    "and signatures. Files the index does not cover (non-source, "
+                    "hidden or excluded) may return no outline; use file_read or "
+                    "text_search for them.",
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "Path of the file relative to the project root."},
          "format": _FORMAT},
@@ -158,7 +165,9 @@ TOOLS = [
          "required": ["path"]}},
     {"name": "project_map",
      "description": "List of indexed files with a summary: language, line count, "
-                    "symbols, imports. Use it to see the project structure before editing code.",
+                    "symbols, imports. Use it to see the project structure before "
+                    "editing code. Indexed files only: hidden and unsupported files "
+                    "are omitted; text_search covers the whole tree.",
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "Filter by path substring."},
          "limit": {"type": "integer", "description": "Number of files, defaults to 40."},
@@ -230,7 +239,8 @@ TOOLS = [
          "force": {"type": "boolean", "description": "Full rebuild, including embeddings."}}}},
     {"name": "index_stats",
      "description": "Index state: counts, database size, stored head/time, and optional "
-                    "freshness/deep checks.",
+                    "freshness/deep checks. Use it to check index freshness before "
+                    "trusting symbol results.",
      "inputSchema": {"type": "object", "properties": {
          "freshness": {"type": "boolean", "default": True,
                        "description": "Check indexed files for stale or missing changes "

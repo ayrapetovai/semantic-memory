@@ -475,6 +475,10 @@ files with `file:line` output and `contextLines`, scoped by `path`/`glob`, cappe
 (1 MB), binary files and `.gitignore`'d paths; hidden files and dot-directories
 need `includeHidden: true`. It never touches the index, so it works on a fresh
 checkout before anything is indexed.
+Each description states its own boundary: `code_search` and `references` send
+exact literals, regexes and arbitrary text to `text_search`, `file_outline` and
+`project_map` cover indexed files only, and `index_stats` is the freshness
+check to run before trusting symbol results.
 **Index coverage.** The symbol index walks the project root and indexes source
 files by extension (python, javascript, typescript, go, rust, java, csharp,
 c/cpp, ruby, php), skipping `SKIP_DIRS` (`.git`, `node_modules`, `venv`,

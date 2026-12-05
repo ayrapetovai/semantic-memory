@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Tool descriptions clarify limits (P1.2)**: `code_search` now says exact
+  literals, regexes and config keys belong to `text_search`; `references` is
+  indexed symbol-reference search, not text search; `file_outline` and
+  `project_map` state they cover indexed files only; `index_stats` is the
+  freshness check to run before trusting symbol results. A schema test pins the
+  key phrases so the boundaries cannot drift.
 - **Configurable index coverage (P1.1)**: the symbol walk honours optional
   include/exclude globs — `SEMANTIC_MEMORY_INDEX_INCLUDE` /
   `SEMANTIC_MEMORY_INDEX_EXCLUDE` (same glob syntax as `text_search`, exclude

@@ -164,6 +164,11 @@ If changing defaults, measure first: previews should not turn `code_search` into
 
 ### P0.3 Make stale results actionable
 
+**Status: done** — stale results append `stale: file changed since index; call
+index_rebuild(path="...")` (missing files get `index_rebuild()` without a path),
+the JSON carries the same hint as a structured `stale` list (`path`, `action`,
+`reason`), and `index_rebuild(path=...)` refreshes mid-session without a restart.
+
 **Problem**
 
 The MCP connection is long-lived. The index is built on first use, but files may change after that. Search results can be marked stale, but the LLM may not know what to do.
@@ -204,6 +209,12 @@ Longer term, consider automatic single-file reindex for stale hits during read t
 - A changed file can be refreshed with `index_rebuild(path=...)` without restarting the MCP server.
 
 ### P0.4 Improve search scoping, path filtering, and ranking
+
+**Status: done** — `code_search` gained `scope` (`all`/`source`/`tests`),
+`glob`/`excludeGlob` and `dedupe` (default true). Test/bench/fixture paths are
+deprioritized in the default ranking (`config.CODE_TEST_PENALTY`) and filtered
+in SQL before rank fusion; the CLI gains `--scope`, `--glob`, `--exclude-glob`
+and `--no-dedupe`.
 
 **Problem**
 
@@ -295,6 +306,14 @@ But do not turn the symbol index into a full filesystem index. Keep symbol index
 
 ### P1.2 Clarify tool descriptions and limits
 
+**Status: done** — the `code_search`, `references`, `file_outline`,
+`project_map` and `index_stats` descriptions now state their boundary: exact
+literals, regexes and config keys (and any non-code file) go to `text_search`,
+`references` is indexed symbol-reference search, the outline/map tools cover
+indexed files only, and `index_stats` is the freshness check to run before
+trusting symbol results. A schema test pins the key phrases; README and
+CHANGELOG match.
+
 **Problem**
 
 Tool descriptions can overpromise:
@@ -322,7 +341,10 @@ Suggested wording:
 - LLMs can choose the correct tool from descriptions alone.
 - README and CHANGELOG reflect the same behavior.
 
-### P1.2 Add better freshness UX for long-lived MCP servers
+### P1.3 Add better freshness UX for long-lived MCP servers
+
+**Status: partial** — approach 1 (explicit hints) shipped with P0.3; lazy
+single-file reindex, read-tool refresh and a watcher remain open.
 
 **Problem**
 
@@ -349,7 +371,7 @@ Recommended first step: implement explicit hints, then measure whether automatic
 - Refreshing changed files is cheap and reliable.
 - Large repositories do not trigger full-tree rescans unless necessary.
 
-### P1.3 Reduce vector-search cost
+### P1.4 Reduce vector-search cost
 
 **Problem**
 
@@ -493,7 +515,7 @@ Be careful not to mix facts and code in one ranked list unless the answer format
 2. Done — added preview/snippet support to `code_search` (P0.2).
 3. Done — added actionable stale hints and freshness fields (P0.3).
 4. Done — added path glob/scoping, test demotion and name dedupe (P0.4).
-5. Update tool descriptions, README, and CHANGELOG.
+5. Done — updated tool descriptions, README and CHANGELOG (P1.2).
 6. Expand benchmark suite with grep-equivalent tasks.
 7. Reduce vector-search cost.
 8. Done — configurable index coverage; hidden and non-code files go through `text_search` (P1.1).
