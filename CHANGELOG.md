@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Optional tree-sitter parsing for non-Python languages (P2.1)**: new
+  `codeparse_ts.py` parses JavaScript/TypeScript (incl. TSX), Go, Rust, Java,
+  Kotlin, C/C++, Ruby and PHP with real tree-sitter grammars when the new
+  `treesitter` extra is installed: symbols come from node types, call edges
+  from call nodes, and text inside comments or strings can never become a
+  call. Non-Python files now record references (the heuristic parser recorded
+  none), Rust macros are marked as macros, and C/C++ out-of-line definitions
+  keep their namespace (`util::run` → `util.run`). Python keeps its `ast`
+  path, C# has no binding and keeps the heuristics, and without the extra
+  every language falls back to the heuristic parser, so all tools keep
+  working with coarser output. `index_stats` reports the active parser mode,
+  and the parser stamp flips with availability, so installing or removing the
+  extra rebuilds the index. CI gains a fallback job that runs the unit tests
+  with base dependencies only. Kotlin is best-effort: its grammar recovers
+  some class declarations into error nodes.
 - **Adaptive vector search (P1.4)**: `code_search` runs the vector branch only
   when exact tokens cannot fill the answer — the fill test counts distinct
   symbol names, since `dedupe` keeps one hit per name — so exact queries skip

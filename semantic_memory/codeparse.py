@@ -11,7 +11,7 @@ import os
 import re
 from typing import NamedTuple
 
-from . import config
+from . import codeparse_ts, config
 
 KEYWORDS = {
     "if", "elif", "else", "for", "while", "switch", "case", "return", "do",
@@ -158,7 +158,8 @@ def parse(path, text):
             fp.imports.append(m.group(1))
     if lang == "python":
         _parse_python(fp, text)
-    else:
+    elif not codeparse_ts.parse(fp, text):
+        # tree-sitter unavailable or the language has no binding: heuristics.
         _parse_generic(fp)
     fp.calls = list(dict.fromkeys(fp.calls))
     return fp

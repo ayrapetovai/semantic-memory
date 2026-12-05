@@ -16,6 +16,19 @@ dependencies = ["numpy>=1.26,<3"]
 [project.optional-dependencies]
 embeddings = ["fastembed>=0.7,<1"]
 vec = ["sqlite-vec"]
+treesitter = [
+    "tree-sitter>=0.23,<1",
+    "tree-sitter-javascript>=0.23",
+    "tree-sitter-typescript>=0.23",
+    "tree-sitter-go>=0.23",
+    "tree-sitter-rust>=0.23",
+    "tree-sitter-java>=0.23",
+    "tree-sitter-kotlin>=1.0",
+    "tree-sitter-c>=0.23",
+    "tree-sitter-cpp>=0.23",
+    "tree-sitter-ruby>=0.23",
+    "tree-sitter-php>=0.23",
+]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.scripts]

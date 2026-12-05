@@ -13,7 +13,7 @@ import json
 import os
 import sys
 
-from . import codeindex, config, db, embed, facts, freshness, search, textsearch
+from . import codeindex, codeparse_ts, config, db, embed, facts, freshness, search, textsearch
 
 PROTOCOL = "2024-11-05"
 SERVER = {"name": "semantic-memory", "version": "1.0.0"}
@@ -242,7 +242,8 @@ TOOLS = [
          "path": {"type": "string", "description": "File or directory for a partial rebuild."},
          "force": {"type": "boolean", "description": "Full rebuild, including embeddings."}}}},
     {"name": "index_stats",
-     "description": "Index state: counts, database size, stored head/time, and optional "
+     "description": "Index state: counts, parser mode (tree-sitter or heuristics), "
+                    "database size, stored head/time, and optional "
                     "freshness/deep checks. Use it to check index freshness before "
                     "trusting symbol results.",
      "inputSchema": {"type": "object", "properties": {
@@ -891,11 +892,16 @@ def _h_index_stats(con, args):
     st = search.stats(con, freshness=args.get("freshness") is not False,
                       deep=bool(args.get("deep", False)))
     warnings = search.stats_warnings(st)
+    # The optional tree-sitter dependency changes parse quality, so its state
+    # is part of the index report: heuristics alone still work, just coarser.
+    parser = ("tree-sitter" if codeparse_ts.available() else
+              "heuristics (install .[treesitter] for grammar parsing)")
     text = ("semantic-memory index\n  root: %s\n  files: %d\n  symbols: %d\n"
-            "  calls: %d\n  languages: %s\n  embeddings: %s · %s symbols "
+            "  calls: %d\n  languages: %s\n  parser: %s\n  embeddings: %s · %s symbols "
             "with a vector%s" % (
                 st["root"], st["files"], st["symbols"], st["calls"],
                 ", ".join("%s:%d" % (k, v) for k, v in st["languages"].items()),
+                parser,
                 "on" if st["embedded"] else "off", st["vector_coverage"],
                 "".join("\n  " + w for w in warnings)))
     extra = []
@@ -909,7 +915,7 @@ def _h_index_stats(con, args):
         extra.append("  index coverage: " + config.coverage_note())
     if extra:
         text += "\n" + "\n".join(extra)
-    return ToolResult(dict(st, warnings=warnings), text)
+    return ToolResult(dict(st, warnings=warnings, parser=parser), text)
 
 
 def _h_batch(con, args):

@@ -16,8 +16,12 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
   `SEMANTIC_MEMORY_DB` for all roots).
 - `semantic_memory/` — the package:
   - `facts.py` — facts by topic, the index is rebuilt only for changed topics;
-  - `codeparse.py` — code parsing: Python through `ast`, other languages
-    (js/ts/go/rust/c/cpp/cs/rb/php) — definition line + body extent by braces;
+  - `codeparse.py` — code parsing: Python through `ast`; other languages go
+    through tree-sitter grammars when the optional `treesitter` extra is
+    installed, otherwise definition line + body extent by braces;
+  - `codeparse_ts.py` — optional tree-sitter parsing for non-Python languages
+    (js/ts/tsx/go/rust/java/kotlin/c/cpp/rb/php); without the extra `parse`
+    declines and `codeparse` falls back to its heuristics;
   - `codeindex.py` — walk of the root, symbols, calls, references, file summary;
     a file is rebuilt only when its sha256 changes. Changed or deleted files are
     marked stale in search results with an actionable `index_rebuild` hint;
@@ -38,7 +42,7 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
 - `tests/test_bridge.py` — smoke test for the NDJSON bridge.
 - `tests/test_init_plugin.py` — smoke test for plugin delivery into a code root;
   the other `tests/test_*.py` cover retrieval quality, dedupe, fact lifecycle,
-  path safety, call graph and index GC.
+  path safety, call graph, tree-sitter parsing and index GC.
 - `bench/` — offline retrieval gates (`test_quality.py`), the grep-equivalent
   task suite (`greptasks.py` + `test_greptasks.py`) and a reporting-only A/B
   session harness (`ab.py`).
@@ -86,7 +90,8 @@ On the offline fixture (`python -m pytest bench/test_quality.py`) the measured g
 are code recall@5 **1.00**, MRR **0.97**, facts precision@5 **0.94**, nonsense
 queries **0** injected facts and warm recall p95 **~7 ms**. Those numbers describe a
 17-symbol fixture, not a production monorepo: below 50k symbols vector search is a
-brute-force NumPy scan, and non-Python parsing is brace-based and approximate.
+brute-force NumPy scan, and non-Python parsing is grammar-based only with the
+optional `treesitter` extra.
 Use grep — or `text_search` for exact identifiers, config strings and regexes inside
 the project — for exact text; use this tool for "where/how does X work" when you do
 not know the vocabulary, for the call graph, and for decisions that must survive
@@ -101,8 +106,10 @@ python init.py --check            # plugin, bridge, index and memory state
 ```
 
 The first embedding downloads the multilingual MiniLM model (~241 MB) into
-`.models`. Extras: `embeddings` (fastembed), `vec` (sqlite-vec, optional) and
-`dev` (pytest, ruff). Without fastembed, search still works on exact tokens.
+`.models`. Extras: `embeddings` (fastembed), `treesitter` (grammar parsing for
+js/ts/go/rust/java/kotlin/c/cpp/rb/php), `vec` (sqlite-vec, optional) and
+`dev` (pytest, ruff). Without fastembed, search still works on exact tokens;
+without `treesitter`, non-Python files fall back to heuristic parsing.
 
 ## Uninstall
 
@@ -587,8 +594,10 @@ Windows with Python 3.10/3.12, plus `ruff check` and the plugin helper tests.
 
 Known limits:
 
-- Parsing of non-Python files is approximate: the definition line and the extent by
-  braces. Exact boundaries would need tree-sitter (not installed).
+- Without the `treesitter` extra, parsing of non-Python files is approximate:
+  the definition line and the extent by braces. With it, symbols, calls and
+  references come from real grammars (Kotlin is best-effort; C# has no binding
+  and keeps the heuristics).
 - Vectors need `fastembed` and the ONNX cache in `.models` (not in git); without them
   search works on text only.
 - Embeddings are recomputed for changed files; deleted files are dropped from the

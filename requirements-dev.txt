@@ -1,1 +1,1 @@
--e .[embeddings,dev]
+-e .[embeddings,dev,treesitter]

@@ -10,10 +10,12 @@ import hashlib
 import os
 import subprocess
 
-from . import codeparse, config, db, embed
+from . import codeparse, codeparse_ts, config, db, embed
 
 MAX_SYMBOLS_PER_FILE = 10000
-PARSER_GEN = "2"
+# The stamp flips when the optional tree-sitter dependency appears or goes,
+# so a fresh install re-parses every file with the better parser.
+PARSER_GEN = "3-ts" if codeparse_ts.AVAILABLE else "3"
 PARSER_GEN_KEY = "parser_gen"
 
 

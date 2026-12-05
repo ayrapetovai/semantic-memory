@@ -408,6 +408,19 @@ Make vector search smarter:
 
 ### P2.1 Improve non-Python parsing
 
+**Status: done** — `codeparse_ts.py` parses JavaScript/TypeScript (incl. TSX),
+Go, Rust, Java, Kotlin, C/C++, Ruby and PHP with real tree-sitter grammars when
+the optional `treesitter` extra is installed (`pip install .[treesitter]`):
+symbols, call edges and references come from node types, comment and string
+text can never become a call, Rust macros are marked as macros, and non-Python
+files now record references (the heuristic parser recorded none). Python keeps
+its `ast` path, C# keeps the heuristics, and without the extra every language
+falls back to the heuristic parser. `index_stats` reports the active parser
+mode, and the parser stamp flips with availability, so installing or removing
+the extra rebuilds the index. CI runs a fallback job without the extra to keep
+the heuristic path green. Kotlin is best-effort (its grammar recovers some
+class declarations into error nodes).
+
 **Problem**
 
 Python parsing is precise via AST. Non-Python languages use heuristic brace/definition-line parsing. This produces approximate symbols and call edges.
@@ -541,7 +554,7 @@ Be careful not to mix facts and code in one ranked list unless the answer format
 6. Done — grep-equivalent task suite, MCP-vs-grep report and CI gate (P2.2).
 7. Done — adaptive vector branch + `fast` mode; exact queries never scan the vectors (P1.4).
 8. Done — configurable index coverage; hidden and non-code files go through `text_search` (P1.1).
-9. Improve non-Python parsing if dependencies allow.
+9. Done — optional tree-sitter parsing for non-Python languages (P2.1).
 10. Improve large-scale vector scalability.
 
 ## Non-goals

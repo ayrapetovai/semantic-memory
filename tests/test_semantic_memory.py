@@ -181,6 +181,10 @@ class SemanticMemoryTest(unittest.TestCase):
 
     def test_short_embedding_batch_is_dropped(self):
         """A batch shorter than the symbols must not shift vectors onto neighbours."""
+        if not embed.available():
+            # Without fastembed no file in the shared tree has vectors at all,
+            # so the "neighbours keep their vectors" premise does not hold.
+            self.skipTest("fastembed is not installed")
         real = embed.embed
         embed.embed = lambda texts: [real(texts[0])] if texts else []
         try:

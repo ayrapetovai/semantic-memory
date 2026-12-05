@@ -136,7 +136,8 @@ CODE_EXT = {
     ".cjs": "javascript", ".ts": "typescript", ".tsx": "typescript",
     ".go": "go", ".rs": "rust", ".java": "java", ".cs": "csharp",
     ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp",
-    ".hpp": "cpp", ".rb": "ruby", ".php": "php",
+    ".hpp": "cpp", ".rb": "ruby", ".php": "php", ".kt": "kotlin",
+    ".kts": "kotlin",
 }
 
 

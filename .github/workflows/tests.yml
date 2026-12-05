@@ -32,6 +32,22 @@ jobs:
       - name: Grep-equivalent task gates
         run: python -m pytest bench/test_greptasks.py -v
 
+  fallback:
+    # No tree-sitter extra (and no fastembed): the indexer must fall back to
+    # heuristic parsing and skip the embedding tests instead of failing.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (base deps only)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e .
+      - name: Unit tests (heuristic parsing path)
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
   lint:
     runs-on: ubuntu-latest
     steps:
