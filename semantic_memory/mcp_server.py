@@ -53,8 +53,12 @@ TOOLS = [
                                    "test helper; false keeps every match."},
          "minSim": {"type": "number", "description": "Minimum vector similarity for hits "
                    "found by meaning only; exact-token hits are never filtered."},
-         "useEmbed": {"type": "boolean", "description": "Search with vectors (default true); "
-                   "false searches exact tokens only, like --no-embed in the CLI."},
+         "useEmbed": {"type": "boolean", "description": "Search with vectors when exact "
+                   "tokens cannot fill the answer (default true); false searches exact "
+                   "tokens only, like --no-embed in the CLI."},
+         "fast": {"type": "boolean", "description": "Fast exact-token mode: bm25 lexical "
+                   "ranking only, no vectors and no model inference (default false). The "
+                   "default path already skips vectors when exact tokens fill the answer."},
          "compact": {"type": "boolean", "description": "One line per hit: file:lines "
                    "qual [kind] via=...; default false. Suppresses previews."},
          "previewLines": {"type": "integer", "description": "Show the first N source "
@@ -535,20 +539,21 @@ def _h_code_search(con, args):
         return ToolResult({"query": query, "hits": [], "message": preview}, preview)
     min_sim = args.get("minSim")
     use_embed = bool(args.get("useEmbed", True))
+    fast = bool(args.get("fast"))
     scope = args.get("scope") or "all"
     if scope not in ("all", "source", "tests"):
         msg = "scope must be one of: all, source, tests (got %r)" % scope
         return ToolResult({"query": query, "hits": [], "message": msg}, msg)
     hits = search.search_symbols(con, query, int(args.get("k") or 8),
                                  args.get("lang"), args.get("path"),
-                                 use_embed=use_embed, min_sim=min_sim,
+                                 use_embed=use_embed, fast=fast, min_sim=min_sim,
                                  scope=scope, glob=args.get("glob"),
                                  exclude_glob=args.get("excludeGlob"),
                                  dedupe=bool(args.get("dedupe", True)))
     if not hits:
         # without vectors nothing was filtered, so the floor is not the reason
         hint = " %s: use grep --hidden for the rest." % config.dot_dirs_note()
-        if not embed.available() or not use_embed:
+        if not embed.available() or not use_embed or fast:
             msg = ("No symbols match the query on exact tokens. Rephrase it, "
                    "narrow with `path`, or use `symbol` with an exact name."
                    + hint)

@@ -261,7 +261,7 @@ def _anchored_glob(glob):
 
 
 def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
-                   min_sim=None, scope="all", glob=None, exclude_glob=None,
+                   fast=False, min_sim=None, scope="all", glob=None, exclude_glob=None,
                    dedupe=True):
     r"""Hybrid symbol search: exact tokens (FTS) + meaning (vectors).
 
@@ -284,6 +284,13 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
     config.CODE_TEST_PENALTY — visible, but below comparable source hits. With
     `dedupe` (default) hits sharing a symbol name collapse to the best one, so
     an implementation wins over a same-named test helper.
+
+    The vector branch is adaptive (P1.4): when exact tokens already fill `k`
+    distinct symbol names the query is not embedded and the matrix is not
+    scanned, so an exact query costs the same on a large index as on a small
+    one; paraphrases (weak FTS) still get the full hybrid treatment.
+    `fast=True` restricts the search to bm25 exact-token ranking with no model
+    inference at all.
     """
     if scope not in ("all", "source", "tests"):
         raise ValueError("scope must be 'all', 'source' or 'tests'")
@@ -322,10 +329,24 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
         vec_clauses.append("id IN (SELECT sym.id FROM sym WHERE %s)" % frag)
         vec_args.extend(sub)
     vec_where = " AND ".join(vec_clauses) if vec_clauses else None
-    if use_embed:
+    if use_embed or fast:
         fts = _fts(con, "sym_fts", query, want, where, args)
-        vec_scored = _vec(con, "sym_vec", query, want, vec_where, vec_args, min_sim,
-                          return_scores=True)
+        # Vectors answer meaning questions. When exact tokens already fill the
+        # answer — or the caller asked for the fast mode — skip the query
+        # embedding and the whole-matrix scan; the cost of an exact query stops
+        # depending on the size of the index. FTS returns candidates, not
+        # answers: dedupe collapses hits sharing a name, so the fill test is
+        # the count of distinct symbol names among the candidates.
+        if fast:
+            vec_scored = []
+        else:
+            marks = ",".join("?" * len(fts))
+            rows = con.execute(
+                "SELECT qual FROM sym WHERE id IN (%s)" % marks, fts).fetchall()
+            names = {qual.rsplit(".", 1)[-1] for (qual,) in rows}
+            vec_scored = ([] if len(names) >= k else
+                          _vec(con, "sym_vec", query, want, vec_where, vec_args,
+                               min_sim, return_scores=True))
         vec = [rid for _, rid in vec_scored]
         ranks = [fts, vec]
     else:

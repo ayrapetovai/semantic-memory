@@ -373,6 +373,16 @@ Recommended first step: implement explicit hints, then measure whether automatic
 
 ### P1.4 Reduce vector-search cost
 
+**Status: done** — the vector branch in `search_symbols` is adaptive: exact
+tokens that fill the answer (counted as distinct symbol names, since dedupe
+collapses one hit per name) skip the query embedding and the whole-matrix
+scan, so an exact query costs the same on a large index as on a small one;
+weak FTS still falls back to vectors, and `fast`/`--fast` restricts a search
+to bm25 ranking with no model inference at all. Reranking of candidates is
+RRF fusion, which needs no vector scores when the vectors never run; ANN
+backends remain P2.3. Bench: exact query on 8000 vectors 0.008 s with zero
+scans, paraphrase still scanned (0.17 s); code recall@k 1.0, MRR 1.0.
+
 **Problem**
 
 `search_symbols` currently runs the vector branch even when FTS already has strong results. On large repositories, this is expensive because vector similarity is brute-force.
@@ -529,7 +539,7 @@ Be careful not to mix facts and code in one ranked list unless the answer format
 4. Done — added path glob/scoping, test demotion and name dedupe (P0.4).
 5. Done — updated tool descriptions, README and CHANGELOG (P1.2).
 6. Done — grep-equivalent task suite, MCP-vs-grep report and CI gate (P2.2).
-7. Reduce vector-search cost.
+7. Done — adaptive vector branch + `fast` mode; exact queries never scan the vectors (P1.4).
 8. Done — configurable index coverage; hidden and non-code files go through `text_search` (P1.1).
 9. Improve non-Python parsing if dependencies allow.
 10. Improve large-scale vector scalability.

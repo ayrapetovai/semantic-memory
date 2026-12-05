@@ -5,6 +5,7 @@ Run: python tests/test_semantic_memory.py   (from the semantic-memory folder)
 
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -53,6 +54,15 @@ JS = '''export class Panel {
   }
 }
 '''
+
+# Ten near-identical handlers sharing query tokens: one query has >= k exact
+# token hits, which is the condition the adaptive vector branch keys on (P1.4).
+LOTS = "\n\n\n".join(
+    'def widget_%s(rows):\n'
+    '    """Widget handler: build rows for the cache."""\n'
+    '    return [r for r in rows if r]\n' % name
+    for name in ("alpha", "beta", "gamma", "delta", "epsilon",
+                 "zeta", "eta", "theta", "iota", "kappa"))
 
 
 class SemanticMemoryTest(unittest.TestCase):
@@ -612,6 +622,77 @@ class TopicListingTest(unittest.TestCase):
         self.assertNotIn("flow", tool["description"])
 
 
+class VectorCostTest(unittest.TestCase):
+    """P1.4: the vector branch runs only when exact tokens cannot fill the answer.
+
+    `_vec` is stubbed with a call counter returning nothing, so the tests pin
+    the branch decision without the embedding model: a strong exact-token query
+    must never embed or scan, a weak one must fall back to vectors, and fast
+    mode never does either.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls._cwd = os.getcwd()
+        cls._memory = config.MEMORY_DIR
+        cls.tmp = tempfile.mkdtemp(prefix="sm-veccost-")
+        os.chdir(cls.tmp)
+        with open(os.path.join(cls.tmp, "lots.py"), "w", encoding="utf-8") as f:
+            f.write(LOTS)
+        config.MEMORY_DIR = os.path.join(cls.tmp, "memory")
+        os.makedirs(config.MEMORY_DIR, exist_ok=True)
+        cls.con = db.connect(os.path.join(cls.tmp, "index.db"))
+        codeindex.index_root(cls.con, cls.tmp)
+        cls.vec_calls = []
+        cls._real_vec = search._vec
+
+        def counting_vec(*args, **kwargs):
+            cls.vec_calls.append(args)
+            return []  # synthetic: the vector branch contributes nothing
+
+        search._vec = counting_vec
+
+    @classmethod
+    def tearDownClass(cls):
+        search._vec = cls._real_vec
+        config.MEMORY_DIR = cls._memory
+        cls.con.close()
+        os.chdir(cls._cwd)
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        self.vec_calls.clear()
+
+    def test_strong_fts_skips_vector_branch(self):
+        hits = search.search_symbols(self.con, "widget rows", k=10)
+        self.assertEqual(self.vec_calls, [],
+                         "exact tokens fill the answer: no embedding, no scan")
+        self.assertEqual(len(hits), 10)
+        self.assertTrue(all(h["via"] == "fts" for h in hits))
+        self.assertIn("widget_alpha", [h["qual"] for h in hits])
+
+    def test_weak_fts_runs_vector_branch(self):
+        hits = search.search_symbols(self.con, "zzzqqqxxxyyy", k=3)
+        self.assertEqual(len(self.vec_calls), 1,
+                         "a weak query is exactly when vectors must run")
+        self.assertEqual(hits, [])
+
+    def test_fast_mode_never_embeds(self):
+        hits = search.search_symbols(self.con, "widget rows", k=10, fast=True)
+        self.assertEqual(self.vec_calls, [])
+        self.assertTrue(all(h["via"] == "fts" for h in hits))
+        self.assertEqual(search.search_symbols(self.con, "zzzqqqxxxyyy",
+                                               k=3, fast=True), [])
+        self.assertEqual(self.vec_calls, [], "fast mode never touches vectors")
+
+    def test_code_search_fast_parameter(self):
+        out = mcp_server.call_tool(self.con, "code_search",
+                                   {"query": "widget rows", "k": 10, "fast": True})
+        self.assertEqual(self.vec_calls, [])
+        self.assertIn("widget_alpha", out)
+        self.assertNotIn("via=vec", out)
+
+
 class ToolDescriptionTest(unittest.TestCase):
     """Tool descriptions state each tool's boundary (P1.2), so the schema alone
     tells an LLM which tool to reach for."""
@@ -621,6 +702,10 @@ class ToolDescriptionTest(unittest.TestCase):
         # code_search: symbols by name/behavior; exact text goes to text_search.
         self.assertIn("Not for exact literals", desc["code_search"])
         self.assertIn("use text_search", desc["code_search"])
+        # code_search exposes the fast exact-token mode (P1.4).
+        props = next(t for t in mcp_server.TOOLS
+                     if t["name"] == "code_search")["inputSchema"]["properties"]
+        self.assertIn("fast", props)
         # references: symbol-reference search over the index, not arbitrary text.
         self.assertIn("symbol-reference search", desc["references"])
         self.assertIn("not text search", desc["references"])

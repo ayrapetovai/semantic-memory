@@ -23,7 +23,8 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
     marked stale in search results with an actionable `index_rebuild` hint;
     `index_rebuild` accepts a file or directory;
   - `search.py` — hybrid: SQLite FTS5 over tokens (including camelCase splitting) +
-    MiniLM vectors, merged by rank;
+    MiniLM vectors, merged by rank; the vector branch runs only when exact tokens
+    cannot fill the answer, and `fast` mode skips it entirely;
   - `mcp_server.py` — MCP server on stdio, 17 tools, no external dependencies;
   - `bridge.py` — NDJSON bridge for the plugin (`recall` / `add` / `reindex` / `lint` / `stats`);
   - `cli.py` — the same functionality from the command line;
@@ -53,7 +54,9 @@ signatures, bodies and docstrings, with a vector re-rank on top. The vectors hel
 on this repository, switching them off drops found@5 from 10/12 to 7/12 on literal
 questions and from 4/5 to 2/5 on paraphrased ones — but most hits still carry exact
 token support (`via=fts`), so treat it as ranked lexical search over code, not as
-understanding.
+understanding. Vectors run only when exact tokens cannot fill the answer: an exact
+query never pays for a scan, whatever the size of the index, and `fast` mode
+answers from bm25 alone.
 
 Measured head-to-head on this repo (34 files, 244 symbols):
 
@@ -500,7 +503,7 @@ carries the same hint as a structured `stale` list (`path`, `action`, `reason`),
 so the next step is always explicit. A stale file refreshes with
 `index_rebuild(path=...)` without restarting the server.
 `code_search` accepts `lang`,
-`path`, `minSim`, `useEmbed` and `compact` (one line per hit), plus optional
+`path`, `minSim`, `useEmbed`, `fast` and `compact` (one line per hit), plus optional
 `previewLines` (1-12) and `previewTopN` (1-3): the first source lines of the top
 hits are attached to the answer, so "how is this implemented?" is often one call.
 Stale files preview the indexed snapshot, `compact` suppresses previews, and the
@@ -531,7 +534,12 @@ most `SEMANTIC_MEMORY_MISS_SCAN_FILES` (2000) files and
 `excludeTopics`, `minSim` and `useEmbed`, and both it and `code_search` report
 `via` (`fts`, `vec`, `both`) so recall quality is debuggable. `useEmbed: false`
 drops the vector branch and searches exact tokens only, like `--no-embed` in the
-CLI. `minSim` is the vector-only floor (default `0.45`, env
+CLI. The default path is adaptive: when exact tokens already fill the answer
+(counted as distinct symbol names, since `dedupe` keeps one hit per name) the
+query is not embedded and no vector scan runs, so an exact query costs the same
+on a large index as on a small one; paraphrases still get the hybrid treatment.
+`fast: true` (CLI `--fast`) goes further: bm25 ranking only, no vectors and no
+model inference at all. `minSim` is the vector-only floor (default `0.45`, env
 `SEMANTIC_MEMORY_MIN_SIM`): hits below it are dropped before fusion, while
 exact-token hits always survive, so raising it filters the vector branch only.
 `index_stats` reports embedding coverage as integers (`N/N symbols with a

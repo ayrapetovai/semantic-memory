@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Adaptive vector search (P1.4)**: `code_search` runs the vector branch only
+  when exact tokens cannot fill the answer — the fill test counts distinct
+  symbol names, since `dedupe` keeps one hit per name — so exact queries skip
+  the query embedding and the whole-matrix scan and cost the same on a large
+  index as on a small one; weak FTS still falls back to vectors. New `fast`
+  argument (CLI `--fast`): bm25 ranking only, no vectors and no model
+  inference. Bench on a synthetic 8000-vector index: exact query 0.008 s with
+  zero vector scans, paraphrase still scanned (0.17 s); the quality gates stay
+  green (code recall@k 1.0, MRR 1.0).
 - **Grep-equivalent benchmark suite (P2.2)**: `bench/greptasks.py` runs 10 tasks
   where grep traditionally wins — exact strings, regexes, config keys,
   YAML/JSON/TOML files, markdown, a hidden directory, a large fixture and a

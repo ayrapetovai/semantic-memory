@@ -16,13 +16,16 @@ BENCH = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(BENCH)
 sys.path.insert(0, ROOT)
 
-from semantic_memory import codeindex, config, db, facts, search  # noqa: E402
+from semantic_memory import codeindex, config, db, embed, facts, search  # noqa: E402
 from bench import score  # noqa: E402
 
 CODE_RECALL = 0.85
 CODE_MRR = 0.60
 FACTS_PRECISION = 0.80
 LATENCY_P95 = 0.20  # seconds, warm recall on the small fixture
+VECTOR_SYMBOLS = 8000
+STRONG_LATENCY = 0.25      # seconds: an exact query must not scan the vectors
+PARAPHRASE_LATENCY = 5.0   # seconds: generous bound for the one-off scan
 
 
 def load_queries():
@@ -101,6 +104,82 @@ class QualityTest(unittest.TestCase):
         measured = score.p95(times)
         print("recall p95: %.4fs" % measured)
         self.assertLess(measured, LATENCY_P95, "p95 %.4fs" % measured)
+
+
+class VectorCostTest(unittest.TestCase):
+    """P1.4 scale check on a synthetic index (random vectors, no model training).
+
+    An exact query must be answered without touching sym_vec at all — its cost
+    stops growing with the index size — while a paraphrase query must still
+    fall back to the vector scan. `_vec` is wrapped with a call counter, so the
+    branch decision is asserted directly, not inferred from timings alone.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        probe = embed.embed(["probe for the embedding dimension"])
+        if not probe:
+            raise unittest.SkipTest("embedding model unavailable")
+        cls.dim = len(probe[0])
+        cls.tmp = tempfile.mkdtemp(prefix="sm-vec-cost-")
+        cls.con = db.connect(os.path.join(cls.tmp, "index.db"))
+        cls._build()
+        cls.vec_calls = []
+        cls._real_vec = search._vec
+
+        def counting_vec(*args, **kwargs):
+            cls.vec_calls.append(args)
+            return cls._real_vec(*args, **kwargs)
+
+        search._vec = counting_vec
+
+    @classmethod
+    def tearDownClass(cls):
+        search._vec = cls._real_vec
+        search.clear_vector_cache()
+        cls.con.close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    @classmethod
+    def _build(cls):
+        import random
+        rng = random.Random(42)
+        for i in range(VECTOR_SYMBOLS):
+            name = "synthetic_fn_%04d" % i
+            text = ("%s def synthetic_fn(): batch processing handler\n"
+                    "build rows for the cache" % name)
+            rid = i + 1
+            cls.con.execute(
+                "INSERT INTO sym (id, file, name, qual, kind, start, end, sig, doc,"
+                " body) VALUES (?, ?, ?, ?, 'function', 1, 3, ?, ?, ?)",
+                (rid, "synthetic.py", name, name, "def synthetic_fn():",
+                 "batch processing handler", text))
+            cls.con.execute("INSERT INTO sym_fts (rowid, text, file, lang)"
+                            " VALUES (?, ?, ?, 'python')", (rid, text, "synthetic.py"))
+            cls.con.execute("INSERT INTO sym_vec (id, emb) VALUES (?, ?)",
+                            (rid, embed.pack([rng.random() for _ in range(cls.dim)])))
+        cls.con.commit()
+
+    def setUp(self):
+        self.vec_calls.clear()
+
+    def test_1_strong_exact_query_never_scans(self):
+        start = time.perf_counter()
+        hits = search.search_symbols(self.con, "batch processing handler", k=8)
+        elapsed = time.perf_counter() - start
+        self.assertEqual(self.vec_calls, [], "an exact query must not touch the vectors")
+        self.assertEqual(len(hits), 8)
+        self.assertTrue(all(h["via"] == "fts" for h in hits))
+        print("exact query on %d vectors: %.4fs (no scan)" % (VECTOR_SYMBOLS, elapsed))
+        self.assertLess(elapsed, STRONG_LATENCY, "exact query took %.3fs" % elapsed)
+
+    def test_2_paraphrase_query_still_scans(self):
+        start = time.perf_counter()
+        search.search_symbols(self.con, "zzzqqqxxxyyy", k=8)
+        elapsed = time.perf_counter() - start
+        self.assertEqual(len(self.vec_calls), 1, "weak queries must fall back to vectors")
+        print("paraphrase query on %d vectors: %.4fs (scan)" % (VECTOR_SYMBOLS, elapsed))
+        self.assertLess(elapsed, PARAPHRASE_LATENCY, "vector scan took %.3fs" % elapsed)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@ r"""semantic-memory CLI.
   python -m semantic_memory.cli serve                      MCP server on stdio
   python -m semantic_memory.cli code "hybrid search" [-k 8] [--lang python] [--path sub]
                                        [--scope all|source|tests] [--glob G]
-                                       [--exclude-glob G] [--no-dedupe]
+                                       [--exclude-glob G] [--no-dedupe] [--fast]
   python -m semantic_memory.cli symbol Class.method        symbol body
   python -m semantic_memory.cli callers name | callees name | refs name
   python -m semantic_memory.cli outline path               file outline
@@ -53,6 +53,8 @@ def main(argv=None):
     parser.add_argument("--no-dedupe", action="store_true",
                         help="code: keep every hit instead of collapsing same-name symbols")
     parser.add_argument("--no-embed", action="store_true", help="search without vectors")
+    parser.add_argument("--fast", action="store_true",
+                        help="fast exact-token mode: bm25 ranking only, no model inference")
     parser.add_argument("--compact", action="store_true",
                         help="code: one line per hit, without signature or doc")
     parser.add_argument("--min-sim", type=float, default=None,
@@ -193,15 +195,16 @@ def main(argv=None):
 
     if cmd == "code":
         hits = search.search_symbols(con, args.arg, args.k, args.lang, args.path,
-                                     use_embed=not args.no_embed, min_sim=args.min_sim,
+                                     use_embed=not args.no_embed, fast=args.fast,
+                                     min_sim=args.min_sim,
                                      scope=args.scope or "all", glob=args.glob,
                                      exclude_glob=args.exclude_glob,
                                      dedupe=not args.no_dedupe)
         if not hits:
-            # the floor only bites when a vector branch ran; --no-embed or a missing
-            # model means nothing was filtered, so blaming the floor here is a lie
+            # the floor only bites when a vector branch ran; --no-embed, --fast or a
+            # missing model means nothing was filtered, so blaming the floor is a lie
             why = ("no symbols matched the exact tokens"
-                   if args.no_embed or not embed.available()
+                   if args.no_embed or args.fast or not embed.available()
                    else "no symbols above the relevance floor")
             print("%s: rephrase it, narrow the tree with `--path`, "
                   "or look the name up with `symbol`" % why)
