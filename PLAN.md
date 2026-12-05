@@ -117,6 +117,11 @@ This keeps tool count unchanged, but makes `code_search` harder to describe and 
 
 ### P0.2 Add small preview/snippet to `code_search`
 
+**Status: done** — implemented as `previewLines` (1-12) + `previewTopN` (1-3,
+default 1) on `code_search`: numbered source lines under the top hits, live when
+fresh and indexed-snapshot when stale, `compact` suppresses them, bad values are
+rejected, JSON hits carry a `preview` field, and the default answer is unchanged.
+
 **Problem**
 
 `code_search` is token-efficient, but it often forces a second round trip:
@@ -477,7 +482,7 @@ Be careful not to mix facts and code in one ranked list unless the answer format
 ## Implementation order
 
 1. Done — added `text_search` (separate tool, P0.1).
-2. Add preview/snippet support to `code_search`.
+2. Done — added preview/snippet support to `code_search` (P0.2).
 3. Add actionable stale hints and freshness fields.
 4. Add path glob/scoping and better ranking diversity.
 5. Update tool descriptions, README, and CHANGELOG.

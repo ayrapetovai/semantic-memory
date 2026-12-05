@@ -66,6 +66,11 @@ MAX_BODY_CHARS = 4000         # symbol body returned to the LLM
 # Shared line budget for all symbol bodies in one `symbol` tool call.
 SYMBOL_RESULT_MAX_LINES = int(
     os.environ.get("SEMANTIC_MEMORY_SYMBOL_RESULT_MAX_LINES", "160"))
+# code_search previews: bounded so previews stay previews, not a file dump.
+CODE_PREVIEW_MAX_LINES = int(
+    os.environ.get("SEMANTIC_MEMORY_CODE_PREVIEW_MAX_LINES", "12"))
+CODE_PREVIEW_MAX_TOP = int(
+    os.environ.get("SEMANTIC_MEMORY_CODE_PREVIEW_MAX_TOP", "3"))
 MAX_FILE_BYTES = 220_000
 MAX_EXTENT_LINES = 400
 # A symbol miss may inspect files the index has not seen (or has since changed),

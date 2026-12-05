@@ -474,7 +474,11 @@ files with `file:line` output and `contextLines`, scoped by `path`/`glob`, cappe
 need `includeHidden: true`. It never touches the index, so it works on a fresh
 checkout before anything is indexed.
 `code_search` accepts `lang`,
-`path`, `minSim`, `useEmbed` and `compact` (one line per hit). `symbol` returns
+`path`, `minSim`, `useEmbed` and `compact` (one line per hit), plus optional
+`previewLines` (1-12) and `previewTopN` (1-3): the first source lines of the top
+hits are attached to the answer, so "how is this implemented?" is often one call.
+Stale files preview the indexed snapshot, `compact` suppresses previews, and the
+default answer stays compact (no preview). `symbol` returns
 only a header, signature and doc by default; `body: true` (or `body: "full"`)
 adds the indexed body, `maxLines` caps it, and `lines: [start, end]` selects
 absolute file lines clamped to the symbol — stale files show `[snapshot]` and a

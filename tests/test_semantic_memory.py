@@ -322,6 +322,92 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertIn("exact tokens", nonsense)
         self.assertNotIn("relevance floor", nonsense)
 
+    def test_mcp_code_search_preview(self):
+        """previewLines adds numbered source lines under the top hits only."""
+        base = mcp_server.call_tool(self.con, "code_search", {"query": "build index"})
+        self.assertNotIn("preview", base)
+        data = json.loads(mcp_server.call_tool(
+            self.con, "code_search",
+            {"query": "build index", "previewLines": 3, "previewTopN": 1,
+             "format": "json"}))
+        top = data["hits"][0]
+        self.assertIn("build_index", top["qual"])
+        prev = top["preview"]
+        self.assertFalse(prev["snapshot"])
+        self.assertIsNone(prev["note"])
+        self.assertEqual(3, len(prev["lines"]))
+        self.assertEqual(top["start"], prev["start"])
+        self.assertEqual([top["start"] + i for i in range(3)],
+                         [r["n"] for r in prev["lines"]])
+        if len(data["hits"]) > 1:
+            self.assertNotIn("preview", data["hits"][1])
+        text = mcp_server.call_tool(
+            self.con, "code_search",
+            {"query": "build index", "previewLines": 3, "previewTopN": 1})
+        self.assertRegex(text, r"preview \(lines 5-7\):\n\s+5 \| def build_index")
+        # the rest of the answer is unchanged: every plain hit line still renders
+        for line in base.splitlines()[1:]:
+            self.assertIn(line, text)
+
+    def test_mcp_code_search_preview_compact_suppresses(self):
+        """compact wins over preview args: one line per hit, no preview data."""
+        text = mcp_server.call_tool(self.con, "code_search",
+                                    {"query": "build index", "previewLines": 3,
+                                     "compact": True})
+        self.assertNotIn("preview", text)
+        data = json.loads(mcp_server.call_tool(
+            self.con, "code_search",
+            {"query": "build index", "previewLines": 3, "compact": True,
+             "format": "json"}))
+        self.assertNotIn("preview", data["hits"][0])
+
+    def test_mcp_code_search_preview_stale_uses_snapshot(self):
+        """A stale file previews the indexed snapshot, never current disk text."""
+        path = os.path.join(_TMP, "src", "service.py")
+        with open(path, encoding="utf-8") as f:
+            original = f.read()
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("def build_index(rows):\n    return {}\n")
+            data = json.loads(mcp_server.call_tool(
+                self.con, "code_search",
+                {"query": "keyed by id", "useEmbed": False, "previewLines": 2,
+                 "format": "json"}))
+            hit = next(h for h in data["hits"] if h["qual"] == "build_index")
+            prev = hit["preview"]
+            self.assertTrue(prev["snapshot"])
+            self.assertIn("snapshot", prev["note"])
+            self.assertEqual(["def build_index(rows):",
+                              '    """Build a line index keyed by id."""'],
+                             [r["text"] for r in prev["lines"]])
+            text = mcp_server.call_tool(
+                self.con, "code_search",
+                {"query": "keyed by id", "useEmbed": False, "previewLines": 2})
+            self.assertIn("preview [snapshot]", text)
+        finally:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(original)
+            codeindex.index_root(self.con, _TMP)  # leave the shared fixture fresh
+
+    def test_mcp_code_search_preview_validation(self):
+        """Bad preview args are rejected with a message, not silently ignored."""
+        cases = [
+            ({"previewLines": 0}, "between 1 and"),
+            ({"previewLines": 13}, "between 1 and"),
+            ({"previewLines": "abc"}, "integers"),
+            ({"previewTopN": 0}, "between 1 and"),
+            ({"previewTopN": 4}, "between 1 and"),
+            ({"previewTopN": 3}, "pass previewLines"),
+        ]
+        for extra, want in cases:
+            args = dict(extra, query="build index")
+            msg = mcp_server.call_tool(self.con, "code_search", args)
+            self.assertIn(want, msg)
+            err = json.loads(mcp_server.call_tool(
+                self.con, "code_search", dict(args, format="json")))
+            self.assertEqual([], err["hits"])
+            self.assertTrue(err["message"])
+
     def test_mcp_facts_without_vectors(self):
         """facts_search honours useEmbed=false: the fact is found by tokens."""
         out = mcp_server.call_tool(self.con, "facts_search",

@@ -39,7 +39,12 @@ TOOLS = [
          "useEmbed": {"type": "boolean", "description": "Search with vectors (default true); "
                    "false searches exact tokens only, like --no-embed in the CLI."},
          "compact": {"type": "boolean", "description": "One line per hit: file:lines "
-                   "qual [kind] via=...; default false."},
+                   "qual [kind] via=...; default false. Suppresses previews."},
+         "previewLines": {"type": "integer", "description": "Show the first N source "
+                   "lines (1-12) of the top hits; off by default to keep answers "
+                   "compact. Stale files preview the indexed snapshot."},
+         "previewTopN": {"type": "integer", "description": "Preview how many top "
+                   "hits, 1-3 (default 1); requires previewLines."},
          "format": _FORMAT},
          "required": ["query"]}},
     {"name": "text_search",
@@ -417,6 +422,56 @@ def _symbol_body_text(block):
     return [label + "\n" + _numbered(block["text"], block["start"])]
 
 
+def _code_preview_args(args, compact):
+    """code_search preview request as (lines, topN), an error string, or None.
+
+    Previews are bounded (1-12 lines over the top 1-3 hits) and `compact`
+    suppresses them; bad values are rejected, never silently ignored.
+    """
+    if compact:
+        return None
+    lines_raw = args.get("previewLines")
+    top_raw = args.get("previewTopN")
+    if lines_raw is None and top_raw is None:
+        return None
+    try:
+        lines = int(lines_raw) if lines_raw is not None else None
+        top = int(top_raw) if top_raw is not None else 1
+    except (TypeError, ValueError):
+        return "previewLines and previewTopN must be integers."
+    if top_raw is not None and not 1 <= top <= config.CODE_PREVIEW_MAX_TOP:
+        return "previewTopN must be between 1 and %d." % config.CODE_PREVIEW_MAX_TOP
+    if lines_raw is not None and not 1 <= lines <= config.CODE_PREVIEW_MAX_LINES:
+        return "previewLines must be between 1 and %d." % config.CODE_PREVIEW_MAX_LINES
+    if lines is None:
+        return ("previewTopN only shapes previews: "
+                "pass previewLines to enable them.")
+    return lines, top
+
+
+def _hit_preview(con, s, lines_n, cache):
+    """First `lines_n` lines of one hit: live when fresh, snapshot when stale."""
+    body = search.symbol_body(con, s["id"])
+    if not body:
+        return None
+    rows, snapshot = _symbol_rows(s, body, s["start"],
+                                  s["start"] + lines_n - 1, cache)
+    if not rows:
+        return None
+    return {"start": rows[0][0], "end": rows[-1][0], "snapshot": snapshot,
+            "note": freshness.snapshot_note(body.get("freshness")) if snapshot else None,
+            "lines": [{"n": n, "text": t} for n, t in rows]}
+
+
+def _preview_text(block):
+    """One preview block rendered from its data: labelled line range + source."""
+    if block["snapshot"]:
+        label = "    preview [snapshot] (%s):" % (block["note"] or "indexed snapshot")
+    else:
+        label = "    preview (lines %d-%d):" % (block["start"], block["end"])
+    return [label] + [_number_line(row["n"], row["text"]) for row in block["lines"]]
+
+
 def _normalize_args(args):
     """Return (args copy, error): validate any path before a tool runs."""
     out = dict(args or {})
@@ -449,6 +504,9 @@ class ToolResult:
 
 def _h_code_search(con, args):
     query = args.get("query", "")
+    preview = _code_preview_args(args, bool(args.get("compact")))
+    if isinstance(preview, str):
+        return ToolResult({"query": query, "hits": [], "message": preview}, preview)
     min_sim = args.get("minSim")
     use_embed = bool(args.get("useEmbed", True))
     hits = search.search_symbols(con, query, int(args.get("k") or 8),
@@ -467,10 +525,21 @@ def _h_code_search(con, args):
                    "Rephrase it, narrow with `path`, or use `symbol` with an exact "
                    "name." + hint)
         return ToolResult({"query": query, "hits": [], "message": msg}, msg)
+    previews = {}
+    if preview:
+        lines_n, top_n = preview
+        cache = {}
+        for i, s in enumerate(hits[:top_n]):
+            block = _hit_preview(con, s, lines_n, cache)
+            if block:
+                s["preview"] = block  # the JSON view carries the same data
+                previews[i] = block
     compact = bool(args.get("compact"))
     parts = ["Symbols found:"]
-    for s in hits:
+    for i, s in enumerate(hits):
         parts.append(_fmt_symbol_compact(s) if compact else _fmt_symbol(s))
+        if i in previews:
+            parts.extend(_preview_text(previews[i]))
     return ToolResult({"query": query, "hits": hits}, "\n".join(parts))
 
 

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **code_search previews**: optional `previewLines` (1-12) and `previewTopN`
+  (1-3, default 1) attach the first source lines of the top hits — live when the
+  file is fresh, the indexed snapshot when stale — so "how is this implemented?"
+  is often answerable in one call. `compact` suppresses previews; the default
+  answer is unchanged. Bad values are rejected with a message, and JSON hits
+  carry a structured `preview` field.
 - **text_search**: new MCP tool (count is now 17) — literal (default) or regex
   search over live project files with `file:line` output, `contextLines`,
   `path`/`glob` scoping and caps (`maxMatches` 100, 32 KB output budget, 1 MB
