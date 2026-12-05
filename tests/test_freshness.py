@@ -1,5 +1,6 @@
 r"""Freshness metadata, stale snapshots, single-file reindex and symbol misses."""
 
+import json
 import os
 import shutil
 import sqlite3
@@ -80,6 +81,92 @@ class FreshnessTest(unittest.TestCase):
         self.assertFalse(found[0]["freshness"]["stale"])
         body = search.symbol_body(self.con, found[0]["id"])
         self.assertIn("return 2", body["body"])
+
+    def test_stale_results_name_the_rebuild_action(self):
+        """Stale rows carry an explicit index_rebuild hint in text and JSON."""
+        write(self.root, "src/lib.py", "def target():\n    return 1\n")
+        write(self.root, "src/uses.py",
+              "from src.lib import target\n\n\n"
+              "def user():\n    return target()\n")
+        self.index_root()
+
+        # Both files change after indexing.
+        write(self.root, "src/lib.py", "def target():\n    return 2\n")
+        bump_mtime(os.path.join(self.root, "src", "lib.py"))
+        write(self.root, "src/uses.py",
+              "from src.lib import target\n\n\n"
+              "def user():\n    return target()\n\n\n"
+              "def extra():\n    return 0\n")
+        bump_mtime(os.path.join(self.root, "src", "uses.py"))
+
+        lib_hint = "index_rebuild(path='src/lib.py')"
+        uses_hint = "index_rebuild(path='src/uses.py')"
+
+        # code_search: one hint line per stale file, even with several hits.
+        text = mcp_server.call_tool(
+            self.con, "code_search", {"query": "target", "useEmbed": False})
+        self.assertIn("stale: file changed since index; call " + lib_hint, text)
+        self.assertEqual(1, text.count(lib_hint))
+        data = json.loads(mcp_server.call_tool(
+            self.con, "code_search",
+            {"query": "target", "useEmbed": False, "format": "json"}))
+        stale = {s["path"]: s for s in data["stale"]}
+        self.assertEqual({"path": "src/lib.py", "action": "index_rebuild",
+                          "reason": "mtime_changed"}, stale["src/lib.py"])
+
+        # symbol and file_outline on the changed file.
+        for tool, args in (("symbol", {"name": "target"}),
+                           ("file_outline", {"path": "src/lib.py"})):
+            text = mcp_server.call_tool(self.con, tool, args)
+            self.assertIn("stale: file changed since index; call " + lib_hint,
+                          text)
+            data = json.loads(mcp_server.call_tool(
+                self.con, tool, dict(args, format="json")))
+            self.assertEqual([{"path": "src/lib.py", "action": "index_rebuild",
+                               "reason": "mtime_changed"}], data["stale"])
+
+        # callers/references point at the changed caller file.
+        for tool in ("callers", "references"):
+            text = mcp_server.call_tool(self.con, tool, {"name": "target"})
+            self.assertIn(uses_hint, text)
+            data = json.loads(mcp_server.call_tool(
+                self.con, tool, {"name": "target", "format": "json"}))
+            self.assertIn({"path": "src/uses.py", "action": "index_rebuild",
+                           "reason": "mtime_changed"}, data["stale"])
+
+        # project_map lists every stale file once.
+        data = json.loads(mcp_server.call_tool(
+            self.con, "project_map", {"format": "json"}))
+        self.assertEqual({"src/lib.py", "src/uses.py"},
+                         {s["path"] for s in data["stale"]})
+        text = mcp_server.call_tool(self.con, "project_map", {})
+        self.assertEqual(1, text.count(lib_hint))
+        self.assertEqual(1, text.count(uses_hint))
+
+        # Refreshing mid-session (same connection, no restart) clears hints.
+        mcp_server.call_tool(self.con, "index_rebuild", {"path": "src/lib.py"})
+        mcp_server.call_tool(self.con, "index_rebuild", {"path": "src/uses.py"})
+        text = mcp_server.call_tool(
+            self.con, "code_search", {"query": "target", "useEmbed": False})
+        self.assertNotIn("call index_rebuild", text)
+        data = json.loads(mcp_server.call_tool(
+            self.con, "code_search",
+            {"query": "target", "useEmbed": False, "format": "json"}))
+        self.assertEqual([], data["stale"])
+
+    def test_missing_file_hint_asks_for_full_rebuild(self):
+        path = write(self.root, "src/gone.py",
+                     "def disappearing():\n    return 1\n")
+        self.index_root()
+        os.remove(path)
+
+        text = mcp_server.call_tool(self.con, "symbol", {"name": "disappearing"})
+        self.assertIn("stale: file missing; call index_rebuild() to refresh",
+                      text)
+        data = json.loads(mcp_server.call_tool(
+            self.con, "symbol", {"name": "disappearing", "format": "json"}))
+        self.assertEqual([{"path": "src/gone.py", "action": "index_rebuild",
+                           "reason": "missing"}], data["stale"])
 
     def test_touch_updates_mtime_without_reparsing(self):
         path = write(self.root, "src/touch.py",
@@ -260,7 +347,8 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(1, st["staleFiles"])
         self.assertEqual(1, st["missingFiles"])
         text = mcp_server.call_tool(self.con, "index_stats", {})
-        self.assertIn("freshness: 1 stale · 1 missing", text)
+        self.assertIn("freshness: 1 stale · 1 missing; "
+                      "call index_rebuild() to refresh", text)
 
         skipped = search.stats(self.con, freshness=False)
         self.assertIsNone(skipped["staleFiles"])

@@ -20,10 +20,11 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
     (js/ts/go/rust/c/cpp/cs/rb/php) — definition line + body extent by braces;
   - `codeindex.py` — walk of the root, symbols, calls, references, file summary;
     a file is rebuilt only when its sha256 changes. Changed or deleted files are
-    marked stale in search results; `index_rebuild` accepts a file or directory;
+    marked stale in search results with an actionable `index_rebuild` hint;
+    `index_rebuild` accepts a file or directory;
   - `search.py` — hybrid: SQLite FTS5 over tokens (including camelCase splitting) +
     MiniLM vectors, merged by rank;
-  - `mcp_server.py` — MCP server on stdio, 16 tools, no external dependencies;
+  - `mcp_server.py` — MCP server on stdio, 17 tools, no external dependencies;
   - `bridge.py` — NDJSON bridge for the plugin (`recall` / `add` / `reindex` / `lint` / `stats`);
   - `cli.py` — the same functionality from the command line;
   - `gc.py` — removes orphaned per-root index databases from the cache.
@@ -473,6 +474,12 @@ files with `file:line` output and `contextLines`, scoped by `path`/`glob`, cappe
 (1 MB), binary files and `.gitignore`'d paths; hidden files and dot-directories
 need `includeHidden: true`. It never touches the index, so it works on a fresh
 checkout before anything is indexed.
+Stale results are actionable, never silent: `code_search`, `symbol`, `callers`,
+`references`, `file_outline` and `project_map` append one line per stale file —
+`stale: file changed since index; call index_rebuild(path="...")` — and the JSON
+carries the same hint as a structured `stale` list (`path`, `action`, `reason`),
+so the next step is always explicit. A stale file refreshes with
+`index_rebuild(path=...)` without restarting the server.
 `code_search` accepts `lang`,
 `path`, `minSim`, `useEmbed` and `compact` (one line per hit), plus optional
 `previewLines` (1-12) and `previewTopN` (1-3): the first source lines of the top

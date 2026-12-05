@@ -540,7 +540,11 @@ def _h_code_search(con, args):
         parts.append(_fmt_symbol_compact(s) if compact else _fmt_symbol(s))
         if i in previews:
             parts.extend(_preview_text(previews[i]))
-    return ToolResult({"query": query, "hits": hits}, "\n".join(parts))
+    stale_lines, stale = freshness.stale_report(
+        [s.get("freshness") for s in hits])
+    parts.extend(stale_lines)
+    return ToolResult({"query": query, "hits": hits, "stale": stale},
+                      "\n".join(parts))
 
 
 def _text_search_text(result):
@@ -618,8 +622,11 @@ def _h_symbol(con, args):
         parts.append("    ... symbol body budget exhausted "
                      "(SEMANTIC_MEMORY_SYMBOL_RESULT_MAX_LINES=%d)" %
                      config.SYMBOL_RESULT_MAX_LINES)
+    stale_lines, stale = freshness.stale_report(
+        [s.get("freshness") for s in found])
+    parts.extend(stale_lines)
     return ToolResult({"name": name, "symbols": symbols,
-                       "budgetExhausted": exhausted},
+                       "budgetExhausted": exhausted, "stale": stale},
                       "\n".join(parts))
 
 
@@ -629,13 +636,17 @@ def _h_callers(con, args):
         msg = "Nothing calls %r in the index." % args.get("name")
         return ToolResult({"name": args.get("name", ""), "rows": [],
                            "message": msg}, msg)
-    return ToolResult({"name": args.get("name", ""), "rows": rows},
-                      "Called from:\n" + "\n".join(
-                          "  %s:%d  %s [%s]%s" % (
-                              r["file"], r["line"], r["qual"] or "(module)",
-                              r["kind"] or "module",
-                              freshness.marker(r.get("freshness")))
-                          for r in rows))
+    stale_lines, stale = freshness.stale_report(
+        [r.get("freshness") for r in rows])
+    body = ["Called from:"]
+    body += ["  %s:%d  %s [%s]%s" % (
+        r["file"], r["line"], r["qual"] or "(module)",
+        r["kind"] or "module",
+        freshness.marker(r.get("freshness")))
+        for r in rows]
+    body.extend(stale_lines)
+    return ToolResult({"name": args.get("name", ""), "rows": rows,
+                       "stale": stale}, "\n".join(body))
 
 
 def _h_callees(con, args):
@@ -658,11 +669,15 @@ def _h_references(con, args):
         msg = "%r is not referenced in indexed files." % args.get("name")
         return ToolResult({"name": args.get("name", ""), "rows": [],
                            "message": msg}, msg)
-    return ToolResult({"name": args.get("name", ""), "rows": rows},
-                      "Used in:\n" + "\n".join(
-                          "  %s:%d%s" % (r["file"], r["line"],
-                                         freshness.marker(r.get("freshness")))
-                          for r in rows))
+    stale_lines, stale = freshness.stale_report(
+        [r.get("freshness") for r in rows])
+    body = ["Used in:"]
+    body += ["  %s:%d%s" % (r["file"], r["line"],
+                            freshness.marker(r.get("freshness")))
+             for r in rows]
+    body.extend(stale_lines)
+    return ToolResult({"name": args.get("name", ""), "rows": rows,
+                       "stale": stale}, "\n".join(body))
 
 
 def _h_file_outline(con, args):
@@ -676,11 +691,14 @@ def _h_file_outline(con, args):
     state = freshness.file_state(con, root(), rp)
     symbols = [{"qual": qual, "kind": kind, "start": start, "end": end, "sig": sig}
                for qual, kind, start, end, sig in rows]
-    return ToolResult({"path": rp, "freshness": state, "symbols": symbols},
-                      "Outline of %s%s:\n" % (rp, freshness.marker(state)) + "\n".join(
-                          "  %d-%d  %s [%s]  %s" % (
-                              start, end, qual, kind, (sig or "")[:120])
-                          for qual, kind, start, end, sig in rows))
+    stale_lines, stale = freshness.stale_report([state])
+    body = ["Outline of %s%s:" % (rp, freshness.marker(state))]
+    body += ["  %d-%d  %s [%s]  %s" % (
+        start, end, qual, kind, (sig or "")[:120])
+        for qual, kind, start, end, sig in rows]
+    body.extend(stale_lines)
+    return ToolResult({"path": rp, "freshness": state, "symbols": symbols,
+                       "stale": stale}, "\n".join(body))
 
 
 def _h_file_read(con, args):
@@ -711,11 +729,14 @@ def _h_project_map(con, args):
     if not rows:
         msg = "No files in the index. Call index_rebuild."
         return ToolResult({"files": [], "message": msg}, msg)
-    return ToolResult({"files": rows},
-                      "Project files:\n" + "\n".join(
-                          "  %s (%s, %d lines) — %s%s" % (
-                              r["path"], r["lang"], r["lines"], r["summary"],
-                              freshness.marker(r.get("freshness"))) for r in rows))
+    stale_lines, stale = freshness.stale_report(
+        [r.get("freshness") for r in rows])
+    body = ["Project files:"]
+    body += ["  %s (%s, %d lines) — %s%s" % (
+        r["path"], r["lang"], r["lines"], r["summary"],
+        freshness.marker(r.get("freshness"))) for r in rows]
+    body.extend(stale_lines)
+    return ToolResult({"files": rows, "stale": stale}, "\n".join(body))
 
 
 def _h_topics_list(con, args):
@@ -842,7 +863,8 @@ def _h_index_stats(con, args):
                 "".join("\n  " + w for w in warnings)))
     extra = []
     if st["staleFiles"] or st["missingFiles"]:
-        extra.append("  freshness: %d stale · %d missing"
+        extra.append("  freshness: %d stale · %d missing; "
+                     "call index_rebuild() to refresh"
                      % (st["staleFiles"], st["missingFiles"]))
     if st["unindexedFiles"]:
         extra.append("  unindexed: %d file(s)" % st["unindexedFiles"])

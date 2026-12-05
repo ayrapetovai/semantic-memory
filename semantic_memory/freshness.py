@@ -91,3 +91,41 @@ def snapshot_note(state):
     if state.get("reason") == "missing":
         return "indexed snapshot; file is missing"
     return "indexed snapshot; file changed since indexing"
+
+
+# What each staleness reason is, in the footer's own words.
+STALE_PHRASE = {"mtime_changed": "file changed since index",
+                "missing": "file missing",
+                "unreadable": "file unreadable",
+                "not_indexed": "file not indexed"}
+
+
+def stale_report(states):
+    """(text lines, structured list) for stale rows; both empty when fresh.
+
+    `states` are freshness states in row order, duplicates allowed. The text
+    lines make the next step explicit — `stale: file changed since index; call
+    index_rebuild(path="...")` — and the structured list carries the same hint
+    as data: {"path", "action": "index_rebuild", "reason"}, one entry per
+    stale file, first-seen order.
+    """
+    lines = []
+    actions = []
+    seen = set()
+    for st in states:
+        if not st or st.get("stale") is not True:
+            continue
+        path = st.get("path")
+        if not path or path in seen:
+            continue
+        seen.add(path)
+        reason = st.get("reason")
+        actions.append({"path": path, "action": "index_rebuild",
+                        "reason": reason})
+        if reason == "missing":
+            lines.append("stale: file missing; call index_rebuild() to refresh")
+        else:
+            lines.append("stale: %s; call index_rebuild(path=%r)"
+                         % (STALE_PHRASE.get(reason,
+                                             "file changed since index"), path))
+    return lines, actions

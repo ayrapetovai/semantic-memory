@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Actionable staleness**: stale results now say what to do. `code_search`,
+  `symbol`, `callers`, `references`, `file_outline` and `project_map` append one
+  line per stale file — `stale: file changed since index; call
+  index_rebuild(path="...")` (missing files get `index_rebuild()` without a
+  path) — and the JSON carries the same hint as a structured `stale` list
+  (`path`, `action`, `reason`). `index_stats` appends the same call to its
+  freshness summary. Refreshing a stale file with `index_rebuild(path=...)`
+  works mid-session, no server restart.
 - **code_search previews**: optional `previewLines` (1-12) and `previewTopN`
   (1-3, default 1) attach the first source lines of the top hits — live when the
   file is fresh, the indexed snapshot when stale — so "how is this implemented?"
