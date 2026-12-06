@@ -509,6 +509,11 @@ Stale results are actionable, never silent: `code_search`, `symbol`, `callers`,
 carries the same hint as a structured `stale` list (`path`, `action`, `reason`),
 so the next step is always explicit. A stale file refreshes with
 `index_rebuild(path=...)` without restarting the server.
+Refreshes are session-scoped: every fresh server process refreshes the index
+when it starts, so edits made while the server was down are already in place
+before the first query. Staleness only arises inside a long-lived session,
+where files change after indexing — the normal MCP deployment shape — and
+`index_rebuild(path=...)` is the in-session refresh that needs no restart.
 `code_search` accepts `lang`,
 `path`, `minSim`, `useEmbed`, `fast` and `compact` (one line per hit), plus optional
 `previewLines` (1-12) and `previewTopN` (1-3): the first source lines of the top

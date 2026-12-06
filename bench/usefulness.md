@@ -206,6 +206,8 @@ every call (name + arguments) per task.
   reports "no changes"). Not a bug — it matches the documented design — but
   the test protocol must keep one process alive across the edit, which is why
   `bench/usefulness_stale.py` exists.
+  **Documented by P3.3** — the README now states the session-scoped refresh
+  behavior; `bench/usefulness_stale.py` remains the reference harness.
 - **F4 — unknown exact keys bootstrap in two steps (T3, minor).**
   `code_search` cannot find a module-level env constant (assignments are not
   symbols); it returned the streaming *functions* but not the knob's name or

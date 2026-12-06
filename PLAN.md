@@ -19,7 +19,7 @@ evidence against per-task rubrics. Full transcripts, rubrics and repro steps:
 |---|---|---|---|
 | F1 | hard gate (T10 FAIL) | No floor on the FTS side: a fully OOV natural-language question returns low-score stopword-OR hits instead of miss guidance | P3.1 (done) |
 | F2 | minor (T7 observation) | Fact links never resolve for non-code files: `LINK_EXTS` advertises yaml/toml/json/md/... but `_file_link` queries only the code-indexed `file` table | P3.2 (done) |
-| F3 | protocol note (T4) | Staleness is a long-lived-session phenomenon: `open_db` refreshes the index on process start, so per-process restarts hide the stale marker entirely. Not a bug — matches the documented design | P3.3 |
+| F3 | protocol note (T4) | Staleness is a long-lived-session phenomenon: `open_db` refreshes the index on process start, so per-process restarts hide the stale marker entirely. Not a bug — matches the documented design | P3.3 (done) |
 | F4 | minor (T3) | Unknown exact keys bootstrap in two steps: module-level env constants are not symbols, so `code_search` cannot find `SEMANTIC_MEMORY_VEC_STREAM_ROWS` at `config.py:71`; the working chain is fact → `text_search` | P3.4 |
 | F5 | note (T9, corpus effect) | One-shot recall no longer returns both halves of a compound "who X and why Y" question: the "why" fact (`#measurement:8`) ranks 6th against the default k=5 after corpus growth. A/B-proven independent of P3.1 (identical ranking with filtering on/off); the task's second call recovers it. Future direction: per-subquestion coverage | candidate |
 
@@ -297,6 +297,18 @@ mid-session, stale → rebuild → fresh.
 - README states the session-scoped refresh behavior; tests and behavior
   unchanged.
 
+### Execution note (2026-12-06, shipped)
+
+Shipped as specified, documentation only: one paragraph in the README's MCP
+freshness passage (right after the stale-marker paragraph) — refreshes are
+session-scoped, edits made while the server is down are picked up at process
+start, staleness arises only inside a long-lived session, and
+`index_rebuild(path=...)` is the in-session refresh. No code change;
+`bench/usefulness_stale.py` stays the reference harness. The CHANGELOG notes
+for this step ride with P3.4, per the implementation order. Gates: ruff
+clean; 205 unit tests OK; bench gates 16 OK; fallback sim 205 OK (29 skips) —
+behavior and tests unchanged.
+
 ## P3.4 — exact-key bootstrap (F4, minor)
 
 ### Problem
@@ -346,6 +358,8 @@ every module's constants, and against the narrow-index principle (P1.1).
    **(Done — shipped as specified; see the execution note.)**
 3. **P3.3 + P3.4** — README/CHANGELOG notes; the optional `code_search` hint
    with its tests → gates.
+   **(P3.3 done — README paragraph shipped; the CHANGELOG notes ride with
+   P3.4.)**
 4. **Final verification** — full gate sweep (below), usefulness bench re-run
    (T10 must flip to PASS; T4 via `bench/usefulness_stale.py`; T1/T2/T3/T8/T9
    evidence must be preserved), append a new run-log entry to
