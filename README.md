@@ -475,7 +475,7 @@ Get-Content tests/mcp_requests.jsonl | .venv\Scripts\python.exe -m semantic_memo
 cat tests/mcp_requests.jsonl | .venv/bin/python -m semantic_memory.mcp
 ```
 
-Tools (17): `code_search`, `text_search`, `batch`, `symbol`, `callers`, `callees`,
+Tools (18): `code_search`, `text_search`, `batch`, `recall`, `symbol`, `callers`, `callees`,
 `references`, `file_outline`, `file_read`, `project_map`, `topics_list`, `facts_list`,
 `facts_search`, `facts_add`, `memory_lint`, `index_rebuild`, `index_stats`. Read tools
 also accept `format: "json"`, which returns the structured data the text is rendered
@@ -570,11 +570,21 @@ and are not indexed, so both hide them by default; `includeArchive` (CLI
 `#topic:archiveN` so ids of searchable bullets stay stable. A `facts_search` miss
 answers with the topics that exist and the call to try next instead of "No facts
 match the query."
+`recall` answers "where is it and why did we decide this?" in one round trip:
+facts and code symbols are searched with the same query and returned as separate
+sections (`Facts:` / `Code:`; JSON keys `facts` / `code`), each with its own
+provenance — a fact never enters the code ranking, and no symbol stands in for a
+decision. A fact bullet that names an indexed file or a `Class.method` carries
+`links` into the index (exact path first, then a unique basename suffix; quals
+match case-insensitively; ambiguous or unresolvable tokens link to nothing), and
+`topic`/`excludeTopics` scope the facts side only. CLI:
+`semantic-memory recall "query"`.
 Practical split: `text_search` for exact identifiers, config strings and regexes in
 live files; grep outside the project root;
 `code_search` for "where/how does X work" without the code's vocabulary;
-`callers`/`callees`/`refs` for the graph; `facts_search` for memory, and
-`topics_list`/`facts_list` to read memory as it is written.
+`callers`/`callees`/`refs` for the graph; `recall` for memory and code in one
+call; `facts_search` for memory alone, and `topics_list`/`facts_list` to read
+memory as it is written.
 
 ## Measurement and limits
 

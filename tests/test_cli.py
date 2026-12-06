@@ -195,5 +195,36 @@ class CliTest(unittest.TestCase):
 
 
 
+    def test_recall_answers_where_and_why(self):
+        """P2.4 CLI parity: recall prints both streams, each bounded."""
+        project = os.path.join(self.tmp, "project")
+        os.makedirs(project, exist_ok=True)
+        with open(os.path.join(project, "engine.py"), "w", encoding="utf-8") as f:
+            f.write("def merge_ranks(ranks):\n"
+                    "    \"\"\"Fuse rankings.\"\"\"\n"
+                    "    return sorted(ranks)\n")
+        with open(os.path.join(self.tmp, "memory", "flow.md"), "w", encoding="utf-8") as f:
+            f.write("# flow\n\n## Decision stream\n\n"
+                    "- (2026-01-01) merge_ranks lives in engine.py.\n")
+        self.run_cli("index", "--root", project)
+        result = self.run_cli("recall", "merge_ranks", "--no-embed", "--root", project)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("Facts:", result.stdout)
+        self.assertIn("Code:", result.stdout)
+        self.assertIn("#flow:1", result.stdout)
+        self.assertIn("merge_ranks", result.stdout)
+        self.assertIn("links: engine.py", result.stdout)
+
+        miss = self.run_cli("recall", "zzzqqqxxxyyy", "--no-embed", "--root", project)
+        self.assertEqual(0, miss.returncode, miss.stderr)
+        self.assertIn("none", miss.stdout)
+        self.assertIn("text_search", miss.stdout)
+
+    def test_recall_requires_a_query(self):
+        result = self.run_cli("recall", "--root", self.tmp)
+        self.assertEqual(1, result.returncode)
+        self.assertIn("query is required", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Project memory usefulness (P2.4)**: new `recall` tool (18th tool) answers
+  "where is it and why did we decide this?" in one round trip: facts and code
+  symbols are searched with the same query and returned as separate sections
+  (`Facts:` / `Code:`; JSON keys `facts` / `code`), each keeping its own
+  provenance — a fact never enters the code ranking, and no symbol stands in
+  for a decision. Fact bullets now link into the index at query time
+  (`search.fact_links`): path-like tokens resolve to indexed files (exact path
+  first, then a unique basename suffix; ambiguous or unresolvable tokens link
+  to nothing) and dotted tokens to symbol quals, case-insensitively, so a
+  bullet naming `src/service.py` or `Store.load` carries `links` into the code
+  index — no schema bump, and links follow the index state instead of a
+  rebuild stamp. `facts_search` hits carry the same links; `topic`/
+  `excludeTopics` scope the facts side only; `recall` works inside `batch`
+  through the dispatch registry; the CLI gained `semantic-memory recall
+  "query"`. Memory tooling stays useful without exact keyword memory: a miss
+  names the topics that exist and the call to try next.
 - **Large-index vector scalability (P2.3)**: vector tables now have an explicit
   memory policy. Within `SEMANTIC_MEMORY_VEC_CACHE_FLOATS` (default 20M
   float32 ≈ 80 MB) a table is stacked once per index generation with a single

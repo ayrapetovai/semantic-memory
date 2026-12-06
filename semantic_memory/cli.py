@@ -11,6 +11,8 @@ r"""semantic-memory CLI.
   python -m semantic_memory.cli map [--path sub]           project files
   python -m semantic_memory.cli facts "cooling fan" [-k 8] [--topic node] [--min-sim 0.35]
   python -m semantic_memory.cli facts --list [-k 50] [--topic node] [--archived]
+  python -m semantic_memory.cli recall "cooling fan" [-k 8] [--topic node]
+                                       [--min-sim 0.35] [--exclude-topic chat] [--no-embed]
   python -m semantic_memory.cli topics                    memory topics and counts
   python -m semantic_memory.cli add "a fact" [--topic flow] [--force]
   python -m semantic_memory.cli lint [--apply]
@@ -34,7 +36,7 @@ def main(argv=None):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="semantic-memory: fact memory + code index")
-    parser.add_argument("command", help="index|serve|code|symbol|callers|callees|"
+    parser.add_argument("command", help="index|serve|code|recall|symbol|callers|callees|"
                                         "refs|outline|map|facts|topics|add|lint|gc|stats")
     parser.add_argument("arg", nargs="?", default="")
     parser.add_argument("--root", default=None, help="code root of the project (defaults to cwd)")
@@ -87,7 +89,7 @@ def main(argv=None):
 
     # memory/*.md is the source of truth; a fresh or stale DB must not answer
     # "no facts" just because nobody ran the index explicitly.
-    if cmd in ("facts", "lint", "stats"):
+    if cmd in ("facts", "recall", "lint", "stats"):
         facts.rebuild_facts(con)
 
     if cmd == "index":
@@ -192,6 +194,39 @@ def main(argv=None):
             print("#%s:%d  %.4f  %s  %s%s" % (
                 h["topic"], h["num"], h["score"], h["via"], h["text"],
                 (" (%s)" % h["added"]) if h.get("added") else ""))
+            if h.get("links"):
+                print("    links: %s" % ", ".join(h["links"]))
+        return 0
+
+    if cmd == "recall":
+        # P2.4: "where is it and why did we decide this?" in one call — the two
+        # result streams stay separate, exactly as in the recall MCP tool.
+        if not args.arg.strip():
+            print("recall: a query is required")
+            return 1
+        fact_hits = search.search_facts(con, args.arg, args.k, args.topic,
+                                        use_embed=not args.no_embed,
+                                        exclude_topics=args.exclude_topic,
+                                        min_sim=args.min_sim)
+        code_hits = search.search_symbols(con, args.arg, args.k,
+                                          use_embed=not args.no_embed,
+                                          min_sim=args.min_sim)
+        print("Facts:")
+        if fact_hits:
+            for h in fact_hits:
+                print("#%s:%d  %.4f  %s  %s%s" % (
+                    h["topic"], h["num"], h["score"], h["via"], h["text"],
+                    (" (%s)" % h["added"]) if h.get("added") else ""))
+                if h.get("links"):
+                    print("    links: %s" % ", ".join(h["links"]))
+        else:
+            print("  none — add writes one, or rephrase the query")
+        print("Code:")
+        if code_hits:
+            for s in code_hits:
+                print("  " + mcp_server._fmt_symbol_compact(s))
+        else:
+            print("  none — rephrase, or use text_search for exact literals")
         return 0
 
     if cmd == "code":

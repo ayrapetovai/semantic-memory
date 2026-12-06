@@ -17,6 +17,18 @@ from . import codeindex, codeparse, config, db, embed, freshness as fresh
 TOKEN_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9_]+")
 UNINDEXED_PATHS_MAX = 50
 
+# P2.4 fact -> code links: a bullet that names a file or a `Class.method` gets a
+# link into the index, resolved at query time so links follow the index state
+# instead of a rebuild stamp. The extensions cover the indexed languages plus
+# the common config/doc types; a token that resolves to nothing is dropped.
+LINK_EXTS = ("py", "js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "rs", "java",
+             "kt", "c", "h", "cpp", "hpp", "cc", "rb", "php", "cs", "md",
+             "toml", "yaml", "yml", "json", "ini", "cfg", "sh", "bash", "sql",
+             "html", "css", "scss", "txt")
+_FACT_PATH_RE = re.compile(
+    r"\b[\w./-]+\.(?:%s)\b(?::\d+)?" % "|".join(LINK_EXTS), re.I)
+_FACT_QUAL_RE = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\b")
+
 
 def query_tokens(query):
     tokens = TOKEN_RE.findall(query)
@@ -329,6 +341,61 @@ def _fact_vec_where(topic, exclude_topics):
     return ("id IN (SELECT id FROM fact WHERE %s)" % inner, args) if inner else (None, [])
 
 
+def _file_link(con, tok):
+    """Indexed path for a path-like token: exact match, else a unique suffix.
+
+    A bare `service.py` with two such files in the tree resolves to nothing —
+    an ambiguous reference is noise, not a link.
+    """
+    row = con.execute("SELECT path FROM file WHERE path = ?", (tok,)).fetchone()
+    if row:
+        return row[0]
+    rows = con.execute("SELECT path FROM file WHERE path LIKE ? ESCAPE ?",
+                       ("%/" + like_escape(tok), "\\")).fetchall()
+    return rows[0][0] if len(rows) == 1 else None
+
+
+def _qual_link(con, tok):
+    """Stored spelling of a `Class.method` token, matched case-insensitively."""
+    row = con.execute("SELECT qual FROM sym WHERE LOWER(qual) = LOWER(?) LIMIT 1",
+                      (tok,)).fetchone()
+    return row[0] if row else None
+
+
+def fact_links(con, text):
+    """Index references a fact bullet mentions (P2.4).
+
+    Path-like tokens (known source/config extensions, optional `:line` suffix)
+    resolve to indexed files — exact path first, then a unique `/token` suffix.
+    Dotted tokens resolve to symbol quals, case-insensitively, and keep the
+    stored spelling. Everything else — version numbers, URLs, prose — resolves
+    to nothing and is dropped, so an ordinary bullet links to nothing.
+    """
+    links, seen = [], set()
+    for m in _FACT_PATH_RE.finditer(text):
+        tok = re.sub(r":\d+$", "", m.group(0))
+        if tok.startswith("./"):
+            tok = tok[2:]
+        key = tok.lower()
+        if not tok or key in seen:
+            continue
+        seen.add(key)
+        path = _file_link(con, tok)
+        if path and path not in links:
+            links.append(path)
+    masked = _FACT_PATH_RE.sub(" ", text)  # `service.py` is a file, not a qual
+    for m in _FACT_QUAL_RE.finditer(masked):
+        tok = m.group(0)
+        key = tok.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        qual = _qual_link(con, tok)
+        if qual and qual not in links:
+            links.append(qual)
+    return links
+
+
 def search_facts(con, query, k=5, topic=None, use_embed=True, exclude_topics=None,
                  min_sim=None):
     """Facts ranked by hybrid FTS + vectors.
@@ -368,9 +435,13 @@ def search_facts(con, query, k=5, topic=None, use_embed=True, exclude_topics=Non
         if via == "vec" and not (query_words & set(query_tokens(row[2]))):
             if sims.get(rid, 0.0) < config.MIN_VECTOR_STRONG_SIM:
                 continue
-        out.append({"id": rid, "score": round(score, 4), "topic": row[0],
-                    "num": row[1], "text": row[2], "added": row[3],
-                    "superseded": row[4], "via": via})
+        hit = {"id": rid, "score": round(score, 4), "topic": row[0],
+               "num": row[1], "text": row[2], "added": row[3],
+               "superseded": row[4], "via": via}
+        links = fact_links(con, row[2])
+        if links:
+            hit["links"] = links  # the bullet names files/symbols of the index
+        out.append(hit)
         if len(out) >= k:
             break
     return out

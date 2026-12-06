@@ -114,6 +114,27 @@ TOOLS = [
                             "description": "Shared output budget, default 20000."},
          "format": _FORMAT},
          "required": ["calls"]}},
+    {"name": "recall",
+     "description": "Search project memory and code in one call: facts (memory/*.md) "
+                    "and code symbols are ranked separately and returned as separate "
+                    "sections, so \"where is it and why did we decide this?\" is one "
+                    "round trip. A fact never enters the code ranking. For exact "
+                    "literals, regexes and config keys use text_search.",
+     "inputSchema": {"type": "object", "properties": {
+         "query": {"type": "string", "description": "Query."},
+         "k": {"type": "integer",
+               "description": "Results per section, default 5."},
+         "topic": {"type": "string",
+                   "description": "Limit facts to one topic (the facts side only)."},
+         "excludeTopics": {"type": "array", "items": {"type": "string"},
+                           "description": "Fact topics to omit (for example chat, state)."},
+         "minSim": {"type": "number",
+                    "description": "Minimum vector similarity for vector-only hits."},
+         "useEmbed": {"type": "boolean",
+                      "description": "Search with vectors (default true); false searches "
+                                     "exact tokens only."},
+         "format": _FORMAT},
+         "required": ["query"]}},
     {"name": "symbol",
      "description": "Symbol by name or qual (Class.method). Header, signature and "
                     "doc by default; request the body to read it in full.",
@@ -199,7 +220,8 @@ TOOLS = [
     {"name": "facts_search",
      "description": "Search over project memory (memory/*.md): decisions, conventions, "
                     "notes about code. One bullet = one fact. Relevant-to-the-query "
-                    "results only; use excludeTopics to drop a noisy topic.",
+                    "results only; use excludeTopics to drop a noisy topic. A hit that "
+                    "names a file or a Class.method carries links into the code index.",
      "inputSchema": {"type": "object", "properties": {
          "query": {"type": "string", "description": "Query."},
          "topic": {"type": "string", "description": "Topic: the name of memory/<topic>.md."},
@@ -834,10 +856,58 @@ def _h_facts_search(con, args):
         return ToolResult({"query": query, "hits": [], "message": msg}, msg)
     return ToolResult({"query": query, "hits": hits},
                       "Facts:\n" + "\n".join(
-                          "  #%s:%d (score %.4f, %s) %s%s" % (
+                          "  #%s:%d (score %.4f, %s) %s%s%s" % (
                               h["topic"], h["num"], h["score"], h["via"], h["text"],
-                              (" (%s)" % h["added"]) if h.get("added") else "")
+                              (" (%s)" % h["added"]) if h.get("added") else "",
+                              ("\n    links: " + ", ".join(h["links"]))
+                              if h.get("links") else "")
                           for h in hits))
+
+
+def _h_recall(con, args):
+    """P2.4: "where is it and why did we decide this?" in one round trip.
+
+    Facts and code are searched separately and returned as separate sections —
+    a fact never enters the code ranking and no symbol ever stands in for a
+    decision. Each side keeps its own provenance (``via``, ``links``,
+    freshness).
+    """
+    query = args.get("query", "")
+    if not isinstance(query, str) or not query.strip():
+        msg = "recall: 'query' is required."
+        return ToolResult({"query": query, "facts": [], "code": [], "message": msg}, msg)
+    k = int(args.get("k") or 5)
+    use_embed = bool(args.get("useEmbed", True))
+    min_sim = args.get("minSim")
+    fact_hits = search.search_facts(con, query, k, args.get("topic"),
+                                    use_embed=use_embed,
+                                    exclude_topics=args.get("excludeTopics"),
+                                    min_sim=min_sim)
+    code_hits = search.search_symbols(con, query, k, use_embed=use_embed,
+                                      min_sim=min_sim)
+    parts = ["Facts:"]
+    if fact_hits:
+        parts.extend("  #%s:%d (score %.4f, %s) %s%s%s" % (
+            h["topic"], h["num"], h["score"], h["via"], h["text"],
+            (" (%s)" % h["added"]) if h.get("added") else "",
+            ("\n    links: " + ", ".join(h["links"])) if h.get("links") else "")
+            for h in fact_hits)
+    else:
+        parts.append("  none — facts_add writes one, or rephrase the query")
+    parts.append("Code:")
+    stale = []
+    if code_hits:
+        parts.extend("  " + _fmt_symbol_compact(s) for s in code_hits)
+        stale_lines, stale = freshness.stale_report(
+            [s.get("freshness") for s in code_hits])
+        parts.extend(stale_lines)
+    else:
+        parts.append("  none — rephrase, or use text_search for exact literals")
+    data = {"query": query, "facts": fact_hits, "code": code_hits, "stale": stale}
+    if not fact_hits and not code_hits:
+        data["message"] = ("Nothing matches %r in memory or code — rephrase, or "
+                           "write the decision down with facts_add." % query)
+    return ToolResult(data, "\n".join(parts))
 
 
 def _h_facts_add(con, args):
@@ -1004,6 +1074,7 @@ HANDLERS = {
     "topics_list": _h_topics_list,
     "facts_list": _h_facts_list,
     "facts_search": _h_facts_search,
+    "recall": _h_recall,
     "facts_add": _h_facts_add,
     "memory_lint": _h_memory_lint,
     "index_rebuild": _h_index_rebuild,

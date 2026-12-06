@@ -539,6 +539,22 @@ Add one or more of:
 
 ### P2.4 Improve project memory usefulness
 
+**Status: done** — the `recall` tool (18th tool) answers "where is it and why did
+we decide this?" in one round trip: facts and code symbols are searched with the
+same query and returned as separate sections (`Facts:` / `Code:`, JSON keys
+`facts` / `code`), each keeping its own provenance (`via`, freshness) — a fact
+never enters the code ranking, and no symbol stands in for a decision. Fact
+bullets link into the index at query time (`search.fact_links`): path-like tokens
+resolve to indexed files (exact path first, then a unique basename suffix;
+ambiguous or unresolvable tokens link to nothing) and dotted tokens to symbol
+quals, case-insensitively, so a bullet that names `src/service.py` or
+`Store.load` carries `links` into the code index — no schema bump, links follow
+the index state instead of a rebuild stamp. `topic`/`excludeTopics` scope the
+facts side only, `recall` works inside `batch` through the dispatch registry, and
+the CLI gained `semantic-memory recall "query"`. Not taken: batch presets (the
+generic `batch` already composes recall) and context-based topic extraction
+(topics stay file state, surfaced by `topics_list`).
+
 **Problem**
 
 Facts are valuable, but code search and memory search are separate. LLMs often need both when working on an issue: “what did we decide?” plus “where is the implementation?”
@@ -574,6 +590,7 @@ Be careful not to mix facts and code in one ranked list unless the answer format
 8. Done — configurable index coverage; hidden and non-code files go through `text_search` (P1.1).
 9. Done — optional tree-sitter parsing for non-Python languages (P2.1).
 10. Done — large-index vector scalability: bounded streaming scan over the cache budget, LRU matrix cache, mode-aware warnings (P2.3).
+11. Done — project memory usefulness: `recall` tool (facts + code, separate sections), fact→file/symbol links at query time, CLI `recall` (P2.4).
 
 ## Non-goals
 

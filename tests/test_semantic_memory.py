@@ -274,8 +274,9 @@ class SemanticMemoryTest(unittest.TestCase):
         stats = mcp_server.call_tool(self.con, "index_stats", {})
         self.assertIn("files", stats)
         self.assertIn("symbols with a vector", stats)
-        # 13 + batch, plus Phase 5 topics_list and facts_list, plus text_search.
-        self.assertEqual(len(mcp_server.TOOLS), 17)
+        # 13 + batch, plus Phase 5 topics_list and facts_list, plus text_search,
+        # plus P2.4 recall.
+        self.assertEqual(len(mcp_server.TOOLS), 18)
         self.assertEqual({"facts_list", "topics_list", "text_search"}
                          - {t["name"] for t in mcp_server.TOOLS}, set())
 
@@ -626,6 +627,155 @@ class TopicListingTest(unittest.TestCase):
         self.assertNotIn("flow", tool["description"])
 
 
+class RecallTest(unittest.TestCase):
+    """P2.4: recall answers "where is it and why did we decide this?" in one call.
+
+    Facts and code are ranked separately and returned as separate sections — a
+    fact never enters the code ranking — and fact bullets that name indexed
+    files or symbols carry links into the index.
+    """
+
+    FLOW = """# flow
+
+## Decision stream
+
+- (2026-11-01) The document index lives in src/service.py; Store.load reads it.
+- (2026-11-02) Plain prose with no references at all.
+- (2026-11-03) service.py is rebuilt per generation.
+- (2026-11-04) See ./src/service.py:4 for build_index.
+- (2026-11-05) STORE.LOAD does the actual reading.
+"""
+
+    STATE = """# state
+
+## Decision stream
+
+- (2026-11-06) The document index is rebuilt per generation.
+"""
+
+    OTHER = '''"""Notes service: doc-shaped helpers."""
+
+
+def notes():
+    """Return the notes."""
+    return []
+'''
+
+    def setUp(self):
+        self._memory = config.MEMORY_DIR
+        self.dir = tempfile.mkdtemp()
+        config.MEMORY_DIR = os.path.join(self.dir, "memory")
+        os.makedirs(config.MEMORY_DIR)
+        for name, body in (("flow", self.FLOW), ("state", self.STATE)):
+            with open(os.path.join(config.MEMORY_DIR, name + ".md"), "w",
+                      encoding="utf-8") as f:
+                f.write(body)
+        # two service.py files: a bare `service.py` in a fact is ambiguous
+        for rel, body in (("src/service.py", SERVICE), ("docs/service.py", self.OTHER)):
+            path = os.path.join(self.dir, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(body)
+        self.con = db.connect(os.path.join(self.dir, "index.db"))
+        codeindex.index_root(self.con, self.dir)
+        facts.rebuild_facts(self.con)
+
+    def tearDown(self):
+        config.MEMORY_DIR = self._memory
+        self.con.close()
+
+    def test_fact_links_resolve_files_and_quals(self):
+        self.assertEqual(["src/service.py", "Store.load"],
+                         search.fact_links(self.con,
+                          "The document index lives in src/service.py; "
+                          "Store.load reads it."))
+        # a qual matches case-insensitively and keeps the stored spelling
+        self.assertEqual(["Store.load"],
+                         search.fact_links(self.con, "STORE.LOAD does the reading."))
+        # a ./ prefix and a :line suffix resolve like the bare path
+        self.assertEqual(["src/service.py"],
+                         search.fact_links(self.con, "See ./src/service.py:4."))
+        # a bare basename links only when unique: two service.py -> nothing
+        self.assertEqual([], search.fact_links(self.con, "service.py is rebuilt."))
+        # prose, version numbers and URLs resolve to nothing
+        self.assertEqual([], search.fact_links(
+            self.con, "Bump numpy to 2.2 and see https://example.com/a.py."))
+
+    def test_facts_search_links_only_when_referenced(self):
+        linked = json.loads(mcp_server.call_tool(
+            self.con, "facts_search", {"query": "document index",
+                                       "useEmbed": False, "format": "json"}))
+        by_key = {(h["topic"], h["num"]): h for h in linked["hits"]}
+        self.assertIn(("flow", 1), by_key)
+        self.assertEqual(["src/service.py", "Store.load"],
+                         by_key[("flow", 1)].get("links"))
+        plain = json.loads(mcp_server.call_tool(
+            self.con, "facts_search", {"query": "plain prose references",
+                                       "useEmbed": False, "format": "json"}))
+        self.assertEqual(1, len(plain["hits"]))
+        self.assertNotIn("links", plain["hits"][0])  # the prose bullet links nowhere
+
+    def test_recall_answers_where_and_why_in_one_call(self):
+        out = mcp_server.call_tool(self.con, "recall",
+                                   {"query": "document index", "useEmbed": False})
+        self.assertIn("Facts:", out)
+        self.assertIn("Code:", out)
+        fact_part, code_part = out.split("Code:", 1)
+        self.assertIn("#flow:1", fact_part)
+        self.assertIn("Store.load", code_part)               # code side: symbol hits
+        self.assertNotIn("Decision stream ::", code_part)    # facts never enter it
+        self.assertNotIn("links:", code_part)
+
+    def test_recall_json_separates_the_two_sections(self):
+        out = json.loads(mcp_server.call_tool(
+            self.con, "recall", {"query": "document index",
+                                 "useEmbed": False, "format": "json"}))
+        self.assertTrue(out["facts"] and out["code"])
+        by_key = {(h["topic"], h["num"]): h for h in out["facts"]}
+        self.assertEqual("flow", by_key[("flow", 1)]["topic"])
+        self.assertEqual(["src/service.py", "Store.load"],
+                         by_key[("flow", 1)]["links"])
+        self.assertIn("via", by_key[("flow", 1)])   # fact provenance survives
+        self.assertIn("file", out["code"][0])    # code provenance survives
+        self.assertIn("qual", out["code"][0])
+
+    def test_recall_topic_scopes_the_facts_side_only(self):
+        both = json.loads(mcp_server.call_tool(
+            self.con, "recall", {"query": "document index",
+                                 "useEmbed": False, "format": "json"}))
+        scoped = json.loads(mcp_server.call_tool(
+            self.con, "recall", {"query": "document index", "topic": "flow",
+                                 "useEmbed": False, "format": "json"}))
+        self.assertEqual({"flow", "state"}, {h["topic"] for h in both["facts"]})
+        self.assertTrue(scoped["facts"])  # OR-token match: two flow bullets
+        self.assertEqual({"flow"}, {h["topic"] for h in scoped["facts"]})
+        self.assertEqual([s["qual"] for s in both["code"]],
+                         [s["qual"] for s in scoped["code"]])
+
+    def test_recall_miss_and_missing_query(self):
+        miss = mcp_server.call_tool(self.con, "recall",
+                                    {"query": "zzzqqqxxxyyy", "useEmbed": False})
+        self.assertIn("none", miss)
+        self.assertIn("facts_add", miss)
+        self.assertIn("text_search", miss)
+        no_query = mcp_server.call_tool(self.con, "recall", {})
+        self.assertIn("'query' is required", no_query)
+
+    def test_recall_works_inside_batch(self):
+        out = json.loads(mcp_server.call_tool(self.con, "batch", {
+            "calls": [
+                {"name": "recall", "arguments": {"query": "document index",
+                                                 "useEmbed": False}},
+                {"name": "symbol", "arguments": {"name": "Store.load"}},
+            ],
+            "format": "json"}))
+        entries = {e["name"]: e for e in out["calls"]}
+        self.assertTrue(entries["recall"]["data"]["facts"])
+        self.assertTrue(entries["recall"]["data"]["code"])
+        self.assertNotIn("error", entries["recall"])
+        self.assertNotIn("error", entries["symbol"])
+
+
 class VectorCostTest(unittest.TestCase):
     """P1.4: the vector branch runs only when exact tokens cannot fill the answer.
 
@@ -833,6 +983,10 @@ class ToolDescriptionTest(unittest.TestCase):
         # index_stats: the freshness check before trusting symbol results.
         self.assertIn("check index freshness before trusting symbol results",
                       desc["index_stats"])
+        # recall: one round trip for memory + code, but the two rankings stay
+        # separate and exact-text work goes to text_search.
+        self.assertIn("A fact never enters the code ranking", desc["recall"])
+        self.assertIn("use text_search", desc["recall"])
 
 
 if __name__ == "__main__":
