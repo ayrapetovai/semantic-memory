@@ -905,8 +905,11 @@ def _h_recall(con, args):
         parts.append("  none — rephrase, or use text_search for exact literals")
     data = {"query": query, "facts": fact_hits, "code": code_hits, "stale": stale}
     if not fact_hits and not code_hits:
-        data["message"] = ("Nothing matches %r in memory or code — rephrase, or "
-                           "write the decision down with facts_add." % query)
+        msg = ("Nothing matches %r in memory or code — rephrase, or "
+               "write the decision down with facts_add." % query)
+        data["message"] = msg
+        parts.append(msg)  # the text view is what the model reads, so the miss
+        # guidance belongs there too — an invisible miss is still a miss
     return ToolResult(data, "\n".join(parts))
 
 

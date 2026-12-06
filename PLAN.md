@@ -17,10 +17,11 @@ evidence against per-task rubrics. Full transcripts, rubrics and repro steps:
 
 | ID | Severity | Finding | Phase |
 |---|---|---|---|
-| F1 | hard gate (T10 FAIL) | No floor on the FTS side: a fully OOV natural-language question returns low-score stopword-OR hits instead of miss guidance | P3.1 |
+| F1 | hard gate (T10 FAIL) | No floor on the FTS side: a fully OOV natural-language question returns low-score stopword-OR hits instead of miss guidance | P3.1 (done) |
 | F2 | minor (T7 observation) | Fact links never resolve for non-code files: `LINK_EXTS` advertises yaml/toml/json/md/... but `_file_link` queries only the code-indexed `file` table | P3.2 |
 | F3 | protocol note (T4) | Staleness is a long-lived-session phenomenon: `open_db` refreshes the index on process start, so per-process restarts hide the stale marker entirely. Not a bug — matches the documented design | P3.3 |
 | F4 | minor (T3) | Unknown exact keys bootstrap in two steps: module-level env constants are not symbols, so `code_search` cannot find `SEMANTIC_MEMORY_VEC_STREAM_ROWS` at `config.py:71`; the working chain is fact → `text_search` | P3.4 |
+| F5 | note (T9, corpus effect) | One-shot recall no longer returns both halves of a compound "who X and why Y" question: the "why" fact (`#measurement:8`) ranks 6th against the default k=5 after corpus growth. A/B-proven independent of P3.1 (identical ranking with filtering on/off); the task's second call recovers it. Future direction: per-subquestion coverage | candidate |
 
 ## Carried-over constraints
 
@@ -133,6 +134,48 @@ If a bench gate regresses because a legitimate answer matched exactly one of
 many content tokens: restrict the collision rule to `recall`'s merge, or raise
 the content-token threshold that arms it from 3 to 4. Stopword filtering stays
 in all cases — it is a pure ranking improvement.
+
+### Execution note (2026-12-06, shipped)
+
+Shipped as **stopword filtering only**. The collision rule (change 2) was
+implemented, passed every gate, and then dropped before commit:
+
+- It contributed nothing to the very gate it targeted. Measured against the
+  usefulness fixture: T10's post-filter FTS query is empty by construction, and
+  no fixture vector scores above 0.3 against the question — both branches are
+  silent on their own, so the `Nothing matches` guidance fires without the
+  rule.
+- It dropped legitimate answers. Q-A "memory directory follows cwd" (4 content
+  tokens, shares only "cwd"; vec 0.306 < `MIN_VECTOR_SIM` 0.45) vanished, and
+  so did T9's recall-floor fact `#measurement:8` (7 content tokens, shares only
+  "keep" — "floors" ≠ "floor" in exact-token FTS). Neither fallback rescues
+  either case: recall-only scoping still drops both inside `recall` itself, and
+  any arming threshold ≤ 7 still arms on T1/T9's 7-token questions.
+- Root cause: exact-token FTS has no stemming, so prose questions routinely
+  share exactly one token form with their answer ("floors"/"floor",
+  "secrets"/"secret", "redaction"/"redacted"). The "≥2 shared content tokens"
+  premise does not hold for natural language over exact-token matching.
+
+Two companion changes were needed to make the acceptance criteria true:
+
+- `_h_recall` emitted `Nothing matches ...` only into the JSON payload; the
+  default text view (what the model reads) showed the two "none" lines without
+  it. The message now also goes into the text parts, pinned by
+  `tests/test_semantic_memory.py::test_recall_miss_and_missing_query`.
+- "T1/T2/T3/T8/T9 keep their evidence": T1/T2/T3/T8 kept their one-shot
+  evidence; T9's one-shot facts half misses `#measurement:8` by one rank
+  (rank 6 vs k=5) — an A/B with filtering on/off on the same corpus produces
+  the identical ranking, proving corpus growth (finding F5), not P3.1. The
+  task's second call recovers the evidence; the re-run scores 10/10. Full
+  evidence in `bench/usefulness.md` (P3.1 re-run findings + run log).
+
+Observed trade-off: facts bench recall/precision/MRR 0.9375 → 0.875 (gate
+0.80, green). Q-B "secret redaction before write" loses its only surviving
+FTS bridge ("before" is a stopword; "secret"/"redaction" do not match
+"secrets"/"redacted" without stemming), so its fact becomes vec-only at 0.636 <
+`MIN_VECTOR_STRONG_SIM` 0.70 and drops. That is the strong-sim direction the
+Change section's side-effect note anticipated; the real fix is FTS
+analysis/stemming, not stopword tuning.
 
 ## P3.2 — honest fact links for non-code files (F2)
 
@@ -260,6 +303,8 @@ every module's constants, and against the narrow-index principle (P1.1).
 ## Implementation order
 
 1. **P3.1** — stopword filtering + collision rule + tests → gates.
+   **(Done — shipped as stopword filtering only; the collision rule was
+   implemented, measured and dropped. See the execution note.)**
 2. **P3.2** — `_file_link` filesystem fallback + docstring/comment updates +
    tests → gates.
 3. **P3.3 + P3.4** — README/CHANGELOG notes; the optional `code_search` hint

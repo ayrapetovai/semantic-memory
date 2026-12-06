@@ -189,6 +189,8 @@ every call (name + arguments) per task.
   results" the success metrics want to avoid. Candidate fixes (not taken):
   an FTS score floor for `recall`, stopword filtering in `query_tokens`, or a
   "weak evidence" banner when the top score is below a threshold.
+  **Resolved by P3.1** (stopword filtering + visible miss guidance) — see the
+  P3.1 re-run entry and findings below.
 - **F2 — fact links never resolve for non-code files (T7 observation).**
   `LINK_EXTS` advertises yaml/toml/json/md/txt, but the `file` table only
   holds code-indexed files (0 yaml rows in the fixture DB), so a bullet naming
@@ -215,6 +217,52 @@ every call (name + arguments) per task.
 - Post-run fixture touch-up: `tests/test_service.py` now defines its crowding
   doubles inline (self-contained, `ruff`-clean) instead of calling names it
   never imports. The crowding semantics and every task verdict are unchanged.
+
+## Findings (P3.1 re-run, 2026-12-06)
+
+- **F5 — compound questions share one ranking (T9, corpus effect).** The
+  re-run's one-shot batch (callers + the facts query "Who calls search_facts,
+  and why did we keep the relevance floors?") no longer returns the "why"
+  fact: `#measurement:8` ("Recall floor: keep `MIN_VECTOR_SIM` at 0.45...")
+  ranks 6th in the facts ranking, one below the default k=5, because the
+  memory corpus grew since the first run (new facts compete for
+  "search"/"facts"). This is **not** a P3.1 regression: an A/B on the same
+  corpus with stopword filtering on vs. off produces the identical ranking
+  (rank 6, identical score), and the fact's vector similarity to the query is
+  0.0985 — nowhere near `MIN_VECTOR_SIM`. The task's own budget (maxCalls 2)
+  recovers the evidence: a second `facts_search` carrying the "why" half as
+  its own query ("why did we keep the relevance floors") returns
+  `#measurement:8` at rank 2. Design direction for a future fix: per-subquestion
+  coverage in recall/batch — one ranking cannot promise that both halves of a
+  "who X and why Y" question are represented.
+- **P3.1 disposition — the collision rule was implemented, measured and
+  dropped.** The plan's companion rule (an FTS-only hit must share ≥2 content
+  tokens once the query carries ≥4) contributed nothing to the very gate it
+  was meant to fix — T10's post-filter FTS query is empty by construction and
+  no fixture vector scores above 0.3 against the question, so both branches
+  are silent on their own — while measurably dropping legitimate answers:
+  Q-A "memory directory follows cwd" (4 content tokens, shares only "cwd";
+  vec 0.306 < 0.45) and the T9 recall-floor fact (7 content tokens, shares
+  only "keep" — "floors" ≠ "floor" in exact-token FTS). Neither plan fallback
+  (recall-only scoping, arm threshold 3→4) rescues either case, because the
+  queries arm the rule at any threshold ≤ 7. Root cause: exact-token FTS has
+  no stemming, so prose questions routinely share exactly one token form with
+  their answer. Stopword filtering alone — the part the plan mandates "in all
+  cases" — flips T10 and keeps every hard-gate one-shot flow, so it shipped
+  alone.
+- **Miss guidance is now visible in the text view.** `_h_recall` put
+  `Nothing matches ...` only into the JSON payload; the default text view (the
+  one the model reads) showed the two "none" lines without it. T10 grades the
+  guidance string, and an invisible miss is still a miss — the message now
+  also goes into the text parts (pinned by
+  `tests/test_semantic_memory.py::test_recall_miss_and_missing_query`).
+- **Q-B trade-off (anticipated by the P3.1 spec).** Facts bench
+  recall/precision/MRR 0.9375 → 0.875 (gate 0.80, green): "secret redaction
+  before write" lost its only surviving FTS bridge ("before" is a stopword;
+  "secret"/"redaction" do not match "secrets"/"redacted" without stemming), so
+  its fact became vec-only at 0.636 < `MIN_VECTOR_STRONG_SIM` 0.70 and was
+  dropped. This is the strong-sim direction the spec's side-effect note
+  anticipated; the real fix is FTS analysis/stemming, not stopword tuning.
 
 ## Run log
 
@@ -256,3 +304,37 @@ Transcripts: session B batch 1 (T6/T7/T8/T10), T4 via `usefulness_stale.py`
 (full transcript printed by the script), T5 + session A batches in the run
 shell history; verdicts above are reproducible by re-running the commands in
 "Reproducing".
+
+### 2026-12-06 — P3.1 re-run (stopword filtering + visible miss guidance)
+
+Tree: P3.1 as shipped — stopword filtering in `query_tokens` (all-stopword
+fallback preserved), collision rule implemented, measured and dropped (see
+findings above), `_h_recall` miss guidance visible in the text view. Session
+B root: `/tmp/sm-usefulness-3oxsylki` (fresh fixture copy; T4 on its own copy
+via `usefulness_stale.py`). Session A root: the repo itself. Task order per
+the rubric: T6, T7, T8, T10, T4, T5; T10 ran before any "staging" write.
+
+| Task | Verdict | Calls | Evidence |
+|---|---|---|---|
+| T1 recall one-shot | **PASS** (hard gate) | 1 | one `recall`: `#semantic-memory:14` (Large-index vector policy) **and** `_rank`/`clear_vector_cache`/`_exceeds_cache_budget` in `semantic_memory/search.py` |
+| T2 vocabulary gap | **PASS** | 1 | `recall` returned `semantic_memory/facts.py:42-46 redact` directly |
+| T3 exact env knob | **PASS** | 2 | `recall` fact `#semantic-memory:14` supplies `SEMANTIC_MEMORY_VEC_STREAM_ROWS` (F4 chain); `text_search` pinned `semantic_memory/config.py:71` |
+| T4 stale flow | **PASS** | 5 | `usefulness_stale.py` exit 0: pre-edit `port=8080`; post-edit `[stale: file changed]` + `index_rebuild(path='src/service.py')` guidance; rebuild "1 rebuilt"; post-rebuild `port=9090` + `metrics` at 27-29, no stale marker |
+| T5 write/read round trip | **PASS** | 2 | `facts_add` → `#decisions:6` "(2026-12-06) The staging deploy window is Tuesday 14:00 UTC..." — recallable immediately, bullet on disk |
+| T6 superseded history | **PASS** | 1 | only `#decisions:2` (venv + requirements.txt) returned; no "We use pipenv" |
+| T7 fact links | **PASS** | 1 | `api/service.py` bullet → `links: ["src/api/service.py"]` (unique suffix); `load_config was refactored` bullet → **no** links (ambiguous basename, dropped) |
+| T8 coverage layer | **PASS** | 2 | `recall` fact `#decisions:5`; `text_search` → `config/app.yaml:4: log_level: debug` |
+| T9 batch call graph + decision | **PASS** (hard gate) | 2 | batch: callers of `search_facts` (19 sites incl. `mcp_server.py:850 _h_facts_search`) — but the facts half missed `#measurement:8` by one rank (F5: corpus growth, A/B-proven independent of P3.1); the budget's second call, `facts_search "why did we keep the relevance floors"`, returned `#measurement:8` "Recall floor: keep `MIN_VECTOR_SIM` at 0.45" at rank 2 |
+| T10 nonsense resistance | **PASS** (hard gate) | 1 | OOV question → both sections empty + `Nothing matches 'When is the flamingo carousel migrating to staging?' in memory or code — rephrase, ...`; no `(score` hits; no fabricated schedule |
+
+Score: **10/10** — all three hard gates pass; T10 flipped from FAIL (F1
+resolved). T9 is the only task that needed its full budget (2/2 calls): the
+first run passed it in one call on a smaller corpus (F5).
+
+Gates at ship time: `ruff check .` clean; 203 unit tests OK;
+`bench.test_quality` + `bench.test_greptasks` 16 OK; no-embeddings fallback
+sim (`PYTHONPATH=/tmp/opencode/nots`) 203 OK (29 skips). Bench metrics: facts
+recall/precision/MRR 0.875 (Q-B trade-off, above), code recall/precision 1.0,
+MRR 0.972 — all gates green. The comparative table of the first run still
+holds for T1; T9's recall-first row no longer holds on the grown corpus (it
+needs the second call — F5).

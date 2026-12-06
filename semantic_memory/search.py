@@ -17,6 +17,32 @@ from . import codeindex, codeparse, config, db, embed, freshness as fresh
 TOKEN_RE = re.compile(r"[A-Za-zА-Яа-яЁё0-9_]+")
 UNINDEXED_PATHS_MAX = 50
 
+# P3.1 lexical noise floor. FTS is OR-token matching, so one shared stopword
+# can dress noise up as evidence: a fully OOV question ("When is the flamingo
+# carousel migrating to staging?") used to return stopword hits at ~0.015
+# instead of miss guidance. Filtering STOPWORDS from query tokens removes
+# that class deterministically (falls back to the raw tokens when everything
+# is filtered, so a literal stopword query still searches).
+# A stronger companion rule (FTS-only hits must share >=2 content tokens once
+# the query carries >=4) was implemented and measured, then dropped: exact-
+# token FTS has no stemming, so prose questions share exactly one token form
+# with their answer ("floors"/"floor", "secrets"/"secret", "redaction"/
+# "redacted") and the rule dropped legitimate hits — the bench's "memory
+# directory follows cwd" and the T9 recall-floor fact both vanished. See the
+# P3.1 execution note in PLAN.md for the evidence.
+STOPWORDS = frozenset("""
+a about above after again against all also am an and any are as at be because
+been before being below between both but by can cannot could did do does
+doing down during each either else even ever every few for from further had
+has have having he her here hers herself him himself his how i if in into is
+it its itself just may me might more most much must my myself no nor not of
+off on only or other our ours out over own per same she should since so some
+such than that the their theirs them themselves then there these they this
+those though through thus to too under until up upon us was we were what when
+where whether which while who whom whose why will with within without would
+yet you your yours
+""".split())
+
 # P2.4 fact -> code links: a bullet that names a file or a `Class.method` gets a
 # link into the index, resolved at query time so links follow the index state
 # instead of a rebuild stamp. The extensions cover the indexed languages plus
@@ -31,11 +57,19 @@ _FACT_QUAL_RE = re.compile(r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\b")
 
 
 def query_tokens(query):
+    """Content tokens of a query or an indexed text: word pieces minus stopwords.
+
+    Stopword filtering (P3.1) keeps OR-matched FTS from treating "is"/"the"/
+    "to" as evidence. If every token is a stopword the raw list is kept, so a
+    literal query for a stopword still searches.
+    """
     tokens = TOKEN_RE.findall(query)
     out = list(tokens)
     for t in tokens:
         out.extend(codeparse.split_identifiers(t))
-    return [t for t in dict.fromkeys(out) if len(t) > 1]
+    out = [t for t in dict.fromkeys(out) if len(t) > 1]
+    content = [t for t in out if t.lower() not in STOPWORDS]
+    return content or out
 
 
 def _annotate(con, rows, key="file"):
@@ -406,6 +440,9 @@ def search_facts(con, query, k=5, topic=None, use_embed=True, exclude_topics=Non
     very similar (config.MIN_VECTOR_STRONG_SIM) — gibberish can score 0.5
     against an unrelated short bullet. `exclude_topics` keeps prompt/compaction
     noise out.
+
+    The FTS side has its own floor since P3.1: stopwords are filtered from the
+    query tokens, so an OOV question cannot ride "is"/"the"/"to" into an answer.
     """
     want = max(40, k * 4) if topic else max(20, k * 4)
     if min_sim is None:
@@ -467,6 +504,10 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
     hits that already cleared `min_sim` are kept, so a reworded question does not
     come back empty when meaning did match. `via` and `sim` say how each hit was
     found: the RRF `score` is rank fusion, not confidence.
+
+    Since P3.1 the FTS side has a floor of its own: stopwords are filtered from
+    the query tokens, so an OOV question cannot ride "is"/"the"/"to" into an
+    answer.
 
     Scoping: `scope` restricts to test/bench/fixture paths ("tests"), excludes
     them ("source") or keeps everything ("all", the default); `glob` and
@@ -560,8 +601,9 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
         if not row:
             continue
         via = _via(rid, fts_ids, vec_ids)
+        own_text = "%s %s %s" % (row[1], row[5] or "", row[6] or "")
         if via == "vec":
-            own = set(query_tokens("%s %s %s" % (row[1], row[5] or "", row[6] or "")))
+            own = set(query_tokens(own_text))
             if not (query_words & own) and sims.get(rid, 0.0) < config.MIN_VECTOR_STRONG_SIM:
                 if not thin:
                     continue

@@ -758,6 +758,9 @@ def notes():
         self.assertIn("none", miss)
         self.assertIn("facts_add", miss)
         self.assertIn("text_search", miss)
+        # the miss guidance must reach the text view the model reads, not just
+        # the JSON payload (P3.1: a visible miss is the point of an empty result)
+        self.assertIn("Nothing matches", miss)
         no_query = mcp_server.call_tool(self.con, "recall", {})
         self.assertIn("'query' is required", no_query)
 
