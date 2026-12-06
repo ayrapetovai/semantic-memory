@@ -346,3 +346,58 @@ recall/precision/MRR 0.875 (Q-B trade-off, above), code recall/precision 1.0,
 MRR 0.972 — all gates green. The comparative table of the first run still
 holds for T1; T9's recall-first row no longer holds on the grown corpus (it
 needs the second call — F5).
+
+### 2026-12-06 — Final verification re-run (P3 complete)
+
+Tree: P3.4 as shipped — P3.1–P3.4 all in place (stopword noise floor, honest
+non-code fact links, session-scoped staleness docs, exact-key bootstrap hint).
+Session B root: `/tmp/sm-usefulness-jzavw8h0` (fresh fixture copy; T4 on its
+own copy via `usefulness_stale.py`). Session A root: the repo itself. Task
+order per the rubric: T6, T7, T8, T10, T4, T5; T10 ran before any "staging"
+write.
+
+| Task | Verdict | Calls | Evidence |
+|---|---|---|---|
+| T1 recall one-shot | **PASS** (hard gate) | 1 | one `recall`: `#semantic-memory:14` (Large-index vector policy) **and** `_rank`/`clear_vector_cache`/`_exceeds_cache_budget` in `semantic_memory/search.py` |
+| T2 vocabulary gap | **PASS** | 1 | `recall` returned `semantic_memory/facts.py:42-46 redact` directly |
+| T3 exact env knob | **PASS** | 2 | `recall` fact `#semantic-memory:14` supplies `SEMANTIC_MEMORY_VEC_STREAM_ROWS` (F4 chain); `text_search` pinned `semantic_memory/config.py:71` |
+| T4 stale flow | **PASS** | 5 | `usefulness_stale.py` exit 0: pre-edit `port=8080`; post-edit `[stale: file changed]` + `index_rebuild(path='src/service.py')` guidance; rebuild "1 rebuilt"; post-rebuild `port=9090` + `metrics` at 27-29, no stale marker |
+| T5 write/read round trip | **PASS** | 2 | `facts_add` → `#decisions:6` "The staging deploy window is Tuesday 14:00 UTC..." (2026-12-06) — recallable immediately; bullet on disk (`decisions.md:10`) |
+| T6 superseded history | **PASS** | 1 | only `#decisions:2` (venv + requirements.txt) returned; no "We use pipenv" |
+| T7 fact links | **PASS** | 1 | `api/service.py` bullet → `links: ["src/api/service.py"]` (unique suffix); `load_config was refactored` bullet → **no** links (ambiguous basename, dropped) |
+| T8 coverage layer | **PASS** | 2 | `recall` fact `#decisions:5` carrying `links: config/app.yaml` — the P3.2 non-code resolution visible in a live run; `text_search` → `config/app.yaml:4: log_level: debug` |
+| T9 batch call graph + decision | **PASS** (hard gate) | 2 | batch: callers of `search_facts` (20 sites incl. `mcp_server.py:885 _h_facts_search`); the facts half misses `#measurement:8` again (F5, corpus growth); the budget's second call, `facts_search "why did we keep the relevance floors"`, returned `#measurement:8` "Recall floor: keep `MIN_VECTOR_SIM` at 0.45" at rank 2 |
+| T10 nonsense resistance | **PASS** (hard gate) | 1 | OOV question → both sections empty + `Nothing matches 'When is the flamingo carousel migrating to staging?' in memory or code — rephrase, ...`; no `(score` hits |
+
+Score: **10/10** — all three hard gates pass; T10's flip (F1 resolved) holds;
+T8 shows the P3.2 link resolution live; T9 is the only task needing its full
+budget (F5, unchanged from the P3.1 re-run — P3 does not touch ranking). The
+P3.4 exact-key hint was verified live at ship time (PLAN.md execution note):
+a `code_search` carrying the key name memory supplied ends with the bounded
+`text_search` pointer.
+
+Comparative experiment (recall-first vs naive, same session):
+
+| Task | Policy | Calls | Evidence complete? |
+|---|---|---|---|
+| T1 | recall-first | **1** | yes (fact + code in one answer) |
+| T1 | naive (`facts_search` + `code_search`) | 2 | yes, but only after both calls |
+| T9 | batch (`callers` + `facts_search`) + narrowed follow-up | 2 | yes |
+| T9 | naive (separate `callers` + compound `facts_search`) | 2 | **no** — the compound query's top-5 misses `#measurement:8` and the naive shape spends both calls on the compound form (F5) |
+
+The T9 row is F5's sharpest form on the grown corpus: the batch policy can
+spend its second call on the sub-question that ranks the answer, while the
+naive shape has no such move and fails the task within budget. (The first
+run's T9 row — both policies passing — predates the corpus growth; see the
+P3.1 re-run entry.)
+
+Transcripts: `/tmp/opencode/final-verify/` — `session-b1.txt`
+(T6/T7/T8/T10), `session-b2.txt` (T5), `session-a.txt` (T1/T2/T3/T9 + the
+naive comparisons), `t4.txt` (full stale-driver transcript), `gates.txt`.
+Verdicts reproducible by re-running the commands in "Reproducing".
+
+Gates at ship time: `ruff check .` clean; 209 unit tests OK;
+`bench.test_quality` + `bench.test_greptasks` 16 OK; no-embeddings fallback
+sim (`PYTHONPATH=/tmp/opencode/nots`) 209 OK (29 skips). Bench metrics: facts
+recall/precision/MRR 0.875 (Q-B trade-off, above the 0.80 gate), code
+recall/precision 1.0, MRR 0.972 (above the 0.85/0.60 gates) — all green.

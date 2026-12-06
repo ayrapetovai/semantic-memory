@@ -407,6 +407,9 @@ modes exercise the same paths.
    evidence must be preserved), append a new run-log entry to
    `bench/usefulness.md`, add the local decision-stream note to
    `memory/semantic-memory.md`, commit locally (no push).
+   **(Done — 10/10 PASS: T10's flip holds, all three hard gates pass, T8
+   shows the P3.2 link live, T9 needs its full budget (F5, unchanged);
+   run-log entry appended under "Final verification re-run (P3 complete)".)**
 
 ## Non-goals
 
