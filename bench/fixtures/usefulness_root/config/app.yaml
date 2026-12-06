@@ -1,0 +1,5 @@
+# widget-service configuration
+app:
+  name: widget-service
+log_level: debug
+port: 8080
