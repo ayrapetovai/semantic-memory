@@ -221,7 +221,8 @@ TOOLS = [
      "description": "Search over project memory (memory/*.md): decisions, conventions, "
                     "notes about code. One bullet = one fact. Relevant-to-the-query "
                     "results only; use excludeTopics to drop a noisy topic. A hit that "
-                    "names a file or a Class.method carries links into the code index.",
+                    "names a file or a Class.method carries links to the files and "
+                    "symbols it names.",
      "inputSchema": {"type": "object", "properties": {
          "query": {"type": "string", "description": "Query."},
          "topic": {"type": "string", "description": "Topic: the name of memory/<topic>.md."},

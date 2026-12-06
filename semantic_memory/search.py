@@ -46,7 +46,9 @@ yet you your yours
 # P2.4 fact -> code links: a bullet that names a file or a `Class.method` gets a
 # link into the index, resolved at query time so links follow the index state
 # instead of a rebuild stamp. The extensions cover the indexed languages plus
-# the common config/doc types; a token that resolves to nothing is dropped.
+# the common config/doc types; code extensions resolve against the `file`
+# table, non-code ones against the project filesystem (P3.2). A token that
+# resolves to nothing is dropped.
 LINK_EXTS = ("py", "js", "jsx", "ts", "tsx", "mjs", "cjs", "go", "rs", "java",
              "kt", "c", "h", "cpp", "hpp", "cc", "rb", "php", "cs", "md",
              "toml", "yaml", "yml", "json", "ini", "cfg", "sh", "bash", "sql",
@@ -375,12 +377,43 @@ def _fact_vec_where(topic, exclude_topics):
     return ("id IN (SELECT id FROM fact WHERE %s)" % inner, args) if inner else (None, [])
 
 
+def _fs_link(con, tok):
+    """Filesystem existence check for a non-code path token under the root (P3.2).
+
+    Exact-path only: a bare basename (`app.yaml` with no directory) stays
+    unresolved, by the same standard that drops ambiguous code basenames. The
+    directory gates mirror the code walk — segments in SKIP_DIRS and hidden
+    directories outside ALLOW_DOT_DIRS drop — so a link never points into a
+    directory the index refuses to see, and safe_path keeps `..` and symlinks
+    inside the root. One stat per token, no walk.
+    """
+    parts = tok.split("/")
+    if len(parts) < 2:
+        return None
+    for d in parts[:-1]:
+        if d in config.SKIP_DIRS or (d.startswith(".") and d not in config.ALLOW_DOT_DIRS):
+            return None
+    if os.path.splitext(tok)[1].lower() in config.SKIP_SUFFIXES:
+        return None
+    root = db.meta_get(con, "root")
+    if not root:
+        return None
+    full = config.safe_path(root, tok)
+    return tok if full is not None and os.path.isfile(full) else None
+
+
 def _file_link(con, tok):
     """Indexed path for a path-like token: exact match, else a unique suffix.
 
-    A bare `service.py` with two such files in the tree resolves to nothing —
-    an ambiguous reference is noise, not a link.
+    Code extensions resolve against the `file` table. Non-code extensions
+    (yaml, md, json, ...) fall back to a filesystem existence check under the
+    project root (P3.2): the table holds code-indexed files only, so a bullet
+    naming `config/app.yaml` resolves against the tree, not the index. A bare
+    `service.py` with two such files in the tree resolves to nothing — an
+    ambiguous reference is noise, not a link.
     """
+    if os.path.splitext(tok)[1].lower() not in config.CODE_EXT:
+        return _fs_link(con, tok)
     row = con.execute("SELECT path FROM file WHERE path = ?", (tok,)).fetchone()
     if row:
         return row[0]
@@ -400,10 +433,12 @@ def fact_links(con, text):
     """Index references a fact bullet mentions (P2.4).
 
     Path-like tokens (known source/config extensions, optional `:line` suffix)
-    resolve to indexed files — exact path first, then a unique `/token` suffix.
-    Dotted tokens resolve to symbol quals, case-insensitively, and keep the
-    stored spelling. Everything else — version numbers, URLs, prose — resolves
-    to nothing and is dropped, so an ordinary bullet links to nothing.
+    resolve to files: code extensions against the index — exact path first,
+    then a unique `/token` suffix — and non-code extensions against the
+    project filesystem, exact path only (P3.2). Dotted tokens resolve to
+    symbol quals, case-insensitively, and keep the stored spelling. Everything
+    else — version numbers, URLs, prose — resolves to nothing and is dropped,
+    so an ordinary bullet links to nothing.
     """
     links, seen = [], set()
     for m in _FACT_PATH_RE.finditer(text):

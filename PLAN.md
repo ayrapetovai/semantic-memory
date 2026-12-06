@@ -18,7 +18,7 @@ evidence against per-task rubrics. Full transcripts, rubrics and repro steps:
 | ID | Severity | Finding | Phase |
 |---|---|---|---|
 | F1 | hard gate (T10 FAIL) | No floor on the FTS side: a fully OOV natural-language question returns low-score stopword-OR hits instead of miss guidance | P3.1 (done) |
-| F2 | minor (T7 observation) | Fact links never resolve for non-code files: `LINK_EXTS` advertises yaml/toml/json/md/... but `_file_link` queries only the code-indexed `file` table | P3.2 |
+| F2 | minor (T7 observation) | Fact links never resolve for non-code files: `LINK_EXTS` advertises yaml/toml/json/md/... but `_file_link` queries only the code-indexed `file` table | P3.2 (done) |
 | F3 | protocol note (T4) | Staleness is a long-lived-session phenomenon: `open_db` refreshes the index on process start, so per-process restarts hide the stale marker entirely. Not a bug — matches the documented design | P3.3 |
 | F4 | minor (T3) | Unknown exact keys bootstrap in two steps: module-level env constants are not symbols, so `code_search` cannot find `SEMANTIC_MEMORY_VEC_STREAM_ROWS` at `config.py:71`; the working chain is fact → `text_search` | P3.4 |
 | F5 | note (T9, corpus effect) | One-shot recall no longer returns both halves of a compound "who X and why Y" question: the "why" fact (`#measurement:8`) ranks 6th against the default k=5 after corpus growth. A/B-proven independent of P3.1 (identical ranking with filtering on/off); the task's second call recovers it. Future direction: per-subquestion coverage | candidate |
@@ -234,6 +234,42 @@ resolver can see*, not what the index stores.
 - `bench.test_quality`, `bench.test_greptasks`, full unittest green; the
   usefulness re-run flips the T7 observation (`config/app.yaml` now links).
 
+### Execution note (2026-12-06, shipped)
+
+Shipped as specified. `_file_link` dispatches on the extension: code
+extensions resolve against the `file` table exactly as before (table-first,
+exact-then-unique-suffix); non-code extensions go to `_fs_link`, an exact-path
+existence check under the recorded project root (`db.meta_get(con, "root")`),
+gated by the code walk's directory rules (SKIP_DIRS segments, hidden
+directories outside ALLOW_DOT_DIRS) plus the SKIP_SUFFIXES check and
+`config.safe_path` for `..`/symlink escapes. One stat per unresolved
+non-code token, no walk. Bare non-code basenames stay unresolved (v1,
+exact-path only). The `LINK_EXTS` comment and `fact_links` docstring state
+the split; the `facts_search` tool description no longer claims links go
+"into the code index" (they go to the files and symbols a bullet names).
+
+Two clarifications worth recording:
+
+- Unresolved code-extension tokens deliberately get **no** filesystem
+  fallback: the acceptance criterion "code-file links are unchanged" is read
+  strictly, and the resolver's contract for code is "links follow the index
+  state" — a file that exists but is not indexed (coverage globs, too large,
+  added after the last rebuild) does not link. Pinned by test.
+- The fact-path regex (`\b[\w./-]+\.(ext)\b`) cannot capture a leading dot —
+  `\b` does not hold between a space and `.` — so `.github/workflows/ci.yaml`
+  in a bullet extracts as `github/workflows/ci.yaml`, and `../x.yaml` as a
+  bare basename (dropped by the exact-path rule anyway). Dot-directories
+  therefore only ever appear mid-token; the ALLOW_DOT_DIRS mirror still
+  matters for `src/.opencode/...`-shaped paths and is pinned by test.
+
+Verified on a fresh fixture copy through `bench/usefulness_session.py
+--new-fixture`: T7's query returns the `config/app.yaml` bullet **with**
+`links: ["config/app.yaml"]` (the F2 observation flips), while T7's
+structural requirements hold — the `api/service.py` bullet still resolves via
+unique suffix and the ambiguous `load_config` bullet still carries no links.
+Gates: ruff clean; 205 unit tests OK (+2); bench gates 16 OK; fallback sim
+205 OK (29 skips).
+
 ## P3.3 — staleness is session-scoped (F3, documentation only)
 
 ### Finding
@@ -307,6 +343,7 @@ every module's constants, and against the narrow-index principle (P1.1).
    implemented, measured and dropped. See the execution note.)**
 2. **P3.2** — `_file_link` filesystem fallback + docstring/comment updates +
    tests → gates.
+   **(Done — shipped as specified; see the execution note.)**
 3. **P3.3 + P3.4** — README/CHANGELOG notes; the optional `code_search` hint
    with its tests → gates.
 4. **Final verification** — full gate sweep (below), usefulness bench re-run

@@ -196,6 +196,9 @@ every call (name + arguments) per task.
   holds code-indexed files (0 yaml rows in the fixture DB), so a bullet naming
   `config/app.yaml` links to nothing. The resolver's extension list is wider
   than the index it queries.
+  **Resolved by P3.2** (filesystem fallback for non-code extensions) — the
+  fixture bullet now links `config/app.yaml`, verified on a fresh fixture
+  copy through the session driver.
 - **F3 — staleness is a long-lived-session phenomenon (T4, protocol).**
   Every fresh server process refreshes the index when it opens the database,
   so a per-batch/per-process restart hides the stale marker entirely (the

@@ -631,8 +631,9 @@ class RecallTest(unittest.TestCase):
     """P2.4: recall answers "where is it and why did we decide this?" in one call.
 
     Facts and code are ranked separately and returned as separate sections — a
-    fact never enters the code ranking — and fact bullets that name indexed
-    files or symbols carry links into the index.
+    fact never enters the code ranking — and fact bullets that name files or
+    symbols carry links into the index (or onto the tree for non-code paths,
+    P3.2).
     """
 
     FLOW = """# flow
@@ -777,6 +778,70 @@ def notes():
         self.assertTrue(entries["recall"]["data"]["code"])
         self.assertNotIn("error", entries["recall"])
         self.assertNotIn("error", entries["symbol"])
+
+    def test_fact_links_non_code_files_resolve_on_disk(self):
+        # P3.2: non-code extensions resolve against the filesystem, not the
+        # `file` table — the fixture's `config/app.yaml` pattern finally links.
+        cfg = os.path.join(self.dir, "config", "app.yaml")
+        os.makedirs(os.path.dirname(cfg), exist_ok=True)
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write("log_level: debug\n")
+        self.assertEqual(["config/app.yaml"],
+                         search.fact_links(self.con,
+                          "The app reads its log level from config/app.yaml."))
+        # the directory gates mirror the code walk: an allowed dot-directory
+        # links, a hidden one drops even when the file is on disk
+        ok = os.path.join(self.dir, "src", ".opencode", "flow.yaml")
+        os.makedirs(os.path.dirname(ok), exist_ok=True)
+        with open(ok, "w", encoding="utf-8") as f:
+            f.write("flow: true\n")
+        self.assertEqual(["src/.opencode/flow.yaml"],
+                         search.fact_links(self.con, "See src/.opencode/flow.yaml."))
+        hid = os.path.join(self.dir, "src", ".secrets", "app.yaml")
+        os.makedirs(os.path.dirname(hid), exist_ok=True)
+        with open(hid, "w", encoding="utf-8") as f:
+            f.write("token: x\n")
+        self.assertEqual([], search.fact_links(
+            self.con, "src/.secrets/app.yaml is private."))
+        # missing, ignored and escaping paths drop: no phantom links
+        self.assertEqual([], search.fact_links(self.con, "config/missing.yaml is gone."))
+        self.assertEqual([], search.fact_links(self.con, "memory/notes.yaml stays unlinked."))
+        self.assertEqual([], search.fact_links(self.con, "src/../outside.yaml escapes."))
+        # v1 is exact-path only: a bare non-code basename stays unresolved
+        self.assertEqual([], search.fact_links(self.con, "app.yaml holds the log level."))
+        # code files keep the table-first semantics: a file that exists but is
+        # not indexed does not link (links follow the index state for code)
+        with open(os.path.join(self.dir, "gen.py"), "w", encoding="utf-8") as f:
+            f.write("def gen():\n    return 1\n")
+        self.assertEqual([], search.fact_links(self.con, "gen.py generates it."))
+
+    def test_facts_search_and_recall_show_non_code_links(self):
+        # P3.2 acceptance: the T7/T8 pattern — a bullet naming config/app.yaml
+        # links it in the JSON payload and the compact `links:` line.
+        cfg = os.path.join(self.dir, "config", "app.yaml")
+        os.makedirs(os.path.dirname(cfg), exist_ok=True)
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write("log_level: debug\n")
+        with open(os.path.join(config.MEMORY_DIR, "deploy.md"), "w",
+                  encoding="utf-8") as f:
+            f.write("# deploy\n\n## Decision stream\n\n"
+                    "- (2026-12-06) The app reads its log level from "
+                    "config/app.yaml.\n")
+        facts.rebuild_facts(self.con)
+        out = json.loads(mcp_server.call_tool(
+            self.con, "facts_search", {"query": "log level",
+                                       "useEmbed": False, "format": "json"}))
+        by_key = {(h["topic"], h["num"]): h for h in out["hits"]}
+        self.assertIn(("deploy", 1), by_key)
+        self.assertEqual(["config/app.yaml"], by_key[("deploy", 1)].get("links"))
+        text = mcp_server.call_tool(self.con, "facts_search",
+                                    {"query": "log level", "useEmbed": False})
+        self.assertIn("links: config/app.yaml", text)
+        recall = mcp_server.call_tool(self.con, "recall",
+                                      {"query": "log level", "useEmbed": False})
+        fact_part, _code_part = recall.split("Code:", 1)
+        self.assertIn("#deploy:1", fact_part)
+        self.assertIn("links: config/app.yaml", fact_part)
 
 
 class VectorCostTest(unittest.TestCase):
