@@ -84,14 +84,14 @@ The honest comparison:
 | `grep` / ripgrep | no | no | yes | excellent |
 | LSP | no | yes | no (several requests) | good |
 | Serena-like semantic tools | partial | partial | usually no | memory-heavy |
-| semantic-memory | yes (`memory/*.md`) | yes (`callers`/`refs`) | yes (`index_stats` + recall) | brute-force vectors warn above 50k symbols |
+| semantic-memory | yes (`memory/*.md`) | yes (`callers`/`refs`) | yes (`index_stats` + recall) | exact vector scan, bounded streaming over the cache budget |
 
 On the offline fixture (`python -m pytest bench/test_quality.py`) the measured gates
 are code recall@5 **1.00**, MRR **0.97**, facts precision@5 **0.94**, nonsense
 queries **0** injected facts and warm recall p95 **~7 ms**. Those numbers describe a
-17-symbol fixture, not a production monorepo: below 50k symbols vector search is a
-brute-force NumPy scan, and non-Python parsing is grammar-based only with the
-optional `treesitter` extra.
+17-symbol fixture, not a production monorepo: vector search is an exact NumPy
+scan (streamed in bounded chunks over the cache budget), and non-Python parsing
+is grammar-based only with the optional `treesitter` extra.
 Use grep — or `text_search` for exact identifiers, config strings and regexes inside
 the project — for exact text; use this tool for "where/how does X work" when you do
 not know the vocabulary, for the call graph, and for decisions that must survive
@@ -607,15 +607,22 @@ Known limits:
 - `text_search` walks live files on every call — bounded by `maxMatches`, `maxBytes`
   and a 32 KB output cap, and it honors `.gitignore` and `config.SKIP_DIRS`, but on
   very large trees the walk itself still costs.
-- Vector search is a brute-force NumPy scan; above `ANN_WARN` (50 000) symbols
-  `index_stats` prints a warning. The optional `vec` extra (`sqlite-vec`) is reserved
-  for a future ANN backend; the fallback always works.
-- The embedding matrix is unpacked once per index generation and kept in memory, so a
-  long-running MCP server does not re-read the BLOBs on every query (on a 284-symbol
-  project: 4 ms per query cached, 8 ms without the cache). `db.bump_vecgen()` advances
-  the generation on every index write, so a rebuild — also one made by another process —
-  invalidates the cache on the next query. Matrices beyond ~80 MB are built for that one
-  query and not kept. Ranking is exact either way: the scan still covers every symbol.
+- Vector search is an exact NumPy scan; above `ANN_WARN` (50 000) symbols
+  `index_stats` prints a warning naming the scan shape. The optional `vec` extra
+  (`sqlite-vec`) is reserved for a future ANN backend; the exact scan always works.
+- Vector tables have an explicit memory policy: within `VEC_CACHE_FLOATS`
+  (`SEMANTIC_MEMORY_VEC_CACHE_FLOATS`, default ~80 MB of float32) a table is
+  stacked once per index generation and kept in an LRU cache of at most
+  `VEC_CACHE_CAP` (`SEMANTIC_MEMORY_VEC_CACHE_ENTRIES`) filter variants, so a
+  long-running MCP server does not re-read the BLOBs on every query (on a
+  284-symbol project: 4 ms per query cached, 8 ms without the cache). Over
+  budget it is never stacked: the scan streams the table in
+  `VEC_STREAM_ROWS` (`SEMANTIC_MEMORY_VEC_STREAM_ROWS`, default 4096) row
+  chunks through a bounded top-k heap, so memory stays at one chunk at any
+  index size. `db.bump_vecgen()` advances the generation on every index write,
+  so a rebuild — also one made by another process — invalidates the cache on the
+  next query. Ranking is exact either way: the scan still covers every symbol.
+  `index_stats` reports the mode (`cached`/`streaming`/`off`).
 - The indexes are files in `$XDG_CACHE_HOME/semantic-memory/` (not in git), one
   directory per root; sessions with different cwd work in parallel and do not
   interfere with each other. Run `cli gc` to remove databases whose project root

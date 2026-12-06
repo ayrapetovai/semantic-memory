@@ -181,6 +181,49 @@ class VectorCostTest(unittest.TestCase):
         print("paraphrase query on %d vectors: %.4fs (scan)" % (VECTOR_SYMBOLS, elapsed))
         self.assertLess(elapsed, PARAPHRASE_LATENCY, "vector scan took %.3fs" % elapsed)
 
+    def test_3_over_budget_table_streams_in_bounded_chunks(self):
+        """P2.3: an over-budget table streams through a bounded top-k, never stacks.
+
+        The cache budget is shrunk below the table size so this fixture behaves
+        like a 200k-symbol index: the scan must go through `_stream_topk`, the
+        matrix cache must stay empty, the answer must be identical to the cached
+        scan's, and the query must stay inside the same latency bound. `min_sim`
+        is lowered so the random fixture vectors actually clear the floor and
+        the vector branch fills the answer.
+        """
+        query = "zzzqqqxxxyyy"
+        search.clear_vector_cache()
+        reference = ["%s:%s" % (h["file"], h["qual"])
+                     for h in search.search_symbols(self.con, query, k=8, min_sim=-1.0)]
+        self.assertEqual(8, len(reference), "the cached scan must fill the answer")
+        old_budget = config.VEC_CACHE_FLOATS
+        config.VEC_CACHE_FLOATS = VECTOR_SYMBOLS * 10  # ≪ 8000 × dim floats
+        search.clear_vector_cache()
+        streams = []
+        real_stream = search._stream_topk
+
+        def counting_stream(*args, **kwargs):
+            streams.append(args)
+            return real_stream(*args, **kwargs)
+
+        search._stream_topk = counting_stream
+        try:
+            start = time.perf_counter()
+            streamed = ["%s:%s" % (h["file"], h["qual"])
+                        for h in search.search_symbols(self.con, query, k=8,
+                                                       min_sim=-1.0)]
+            elapsed = time.perf_counter() - start
+        finally:
+            search._stream_topk = real_stream
+            config.VEC_CACHE_FLOATS = old_budget
+            search.clear_vector_cache()
+        self.assertEqual(1, len(streams), "an over-budget table must stream")
+        self.assertEqual(0, len(search._VEC_CACHE),
+                         "streaming must not populate the matrix cache")
+        self.assertEqual(reference, streamed, "streaming must rank like the cached scan")
+        print("streamed scan of %d vectors: %.4fs" % (VECTOR_SYMBOLS, elapsed))
+        self.assertLess(elapsed, PARAPHRASE_LATENCY, "streamed scan took %.3fs" % elapsed)
+
 
 if __name__ == "__main__":
     unittest.main()

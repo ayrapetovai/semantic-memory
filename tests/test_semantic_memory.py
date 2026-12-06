@@ -177,7 +177,7 @@ class SemanticMemoryTest(unittest.TestCase):
                            ("javascript", None), (None, "src/panel.js"),
                            ("python", "src")):
             search.search_symbols(self.con, "build index", 4, lang=lang, path_filter=path)
-        self.assertLessEqual(len(search._VEC_CACHE), search._VEC_CACHE_CAP)
+        self.assertLessEqual(len(search._VEC_CACHE), config.VEC_CACHE_CAP)
 
     def test_short_embedding_batch_is_dropped(self):
         """A batch shorter than the symbols must not shift vectors onto neighbours."""
@@ -695,6 +695,119 @@ class VectorCostTest(unittest.TestCase):
         self.assertEqual(self.vec_calls, [])
         self.assertIn("widget_alpha", out)
         self.assertNotIn("via=vec", out)
+
+
+class VectorScaleTest(unittest.TestCase):
+    """P2.3: an over-budget table streams through a bounded top-k, never stacks.
+
+    The cache budget is shrunk so a few hundred random vectors behave like a
+    huge index: the streaming path must run, must not populate the matrix
+    cache, and must rank exactly like the cached path. `_rank` takes the query
+    vector directly, so no embedding model is involved.
+    """
+
+    DIM = 8
+    ROWS = 400
+
+    @classmethod
+    def setUpClass(cls):
+        import numpy as np
+        cls.tmp = tempfile.mkdtemp(prefix="sm-vecscale-")
+        cls.con = db.connect(os.path.join(cls.tmp, "index.db"))
+        rng = np.random.default_rng(7)
+        for i in range(cls.ROWS):
+            rid = i + 1
+            cls.con.execute(
+                "INSERT INTO sym (id, file, name, qual, kind, start, end, sig, doc, body)"
+                " VALUES (?, ?, ?, ?, 'function', 1, 2, ?, ?, ?)",
+                (rid, "synthetic.py", "fn_%d" % i, "fn_%d" % i,
+                 "def fn_%d():" % i, "doc", "body"))
+            vec = rng.normal(size=cls.DIM).astype(np.float32)
+            cls.con.execute("INSERT INTO sym_vec (id, emb) VALUES (?, ?)",
+                            (rid, vec.tobytes()))
+        cls.con.commit()
+        # The query is the first row's own vector: cosine 1.0 against it and
+        # near zero against the rest in 8 dimensions, so the top rank is fixed.
+        (blob,) = cls.con.execute("SELECT emb FROM sym_vec WHERE id = 1").fetchone()
+        cls.query = np.frombuffer(blob, dtype=np.float32).tolist()
+        cls._budget = config.VEC_CACHE_FLOATS
+        cls._cap = config.VEC_CACHE_CAP
+
+    @classmethod
+    def tearDownClass(cls):
+        config.VEC_CACHE_FLOATS = cls._budget
+        config.VEC_CACHE_CAP = cls._cap
+        search.clear_vector_cache()
+        cls.con.close()
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        search.clear_vector_cache()
+        config.VEC_CACHE_FLOATS = self._budget
+        config.VEC_CACHE_CAP = self._cap
+        self._streams = []
+        self._real_stream = search._stream_topk
+
+        def counting_stream(*args, **kwargs):
+            self._streams.append(args)
+            return self._real_stream(*args, **kwargs)
+
+        search._stream_topk = counting_stream
+
+    def tearDown(self):
+        search._stream_topk = self._real_stream
+
+    def test_over_budget_streams_and_skips_cache(self):
+        """An over-budget table streams in chunks and never lands in the cache."""
+        config.VEC_CACHE_FLOATS = self.ROWS * self.DIM - 1  # just over budget
+        scored = search._rank(self.con, "sym_vec", self.query, 5)
+        self.assertEqual(1, len(self._streams), "an over-budget table must stream")
+        self.assertEqual(0, len(search._VEC_CACHE),
+                         "streaming must not populate the matrix cache")
+        self.assertEqual(5, len(scored))
+        self.assertGreater(scored[0][0], 0.999, "the query's own row must rank first")
+        scores = [s for s, _ in scored]
+        self.assertEqual(sorted(scores, reverse=True), scores)
+
+    def test_stream_ranks_like_the_cached_path(self):
+        """Streaming is an exact scan, not an approximation: same top-k, same order."""
+        config.VEC_CACHE_FLOATS = self.ROWS * self.DIM - 1
+        streamed = search._rank(self.con, "sym_vec", self.query, 8)
+        entry = search._vector_matrix(self.con, "sym_vec", None, None)
+        reference = search._score_matrix(entry, self.query)[:8]
+        self.assertEqual([rid for _, rid in streamed], [rid for _, rid in reference])
+        for (s1, _), (s2, _) in zip(streamed, reference):
+            self.assertAlmostEqual(s1, s2, places=5)
+
+    def test_within_budget_stays_cached(self):
+        """A table within the budget stacks once and stays cached, as before."""
+        config.VEC_CACHE_FLOATS = 10 ** 9
+        scored = search._rank(self.con, "sym_vec", self.query, 5)
+        self.assertEqual([], self._streams, "a within-budget table must not stream")
+        self.assertEqual(5, len(scored))
+        self.assertEqual(1, len(search._VEC_CACHE))
+        again = search._rank(self.con, "sym_vec", self.query, 5)
+        self.assertEqual([rid for _, rid in scored], [rid for _, rid in again])
+
+    def test_min_sim_filters_streamed_hits(self):
+        """The relevance floor applies before the top-k cut, even while streaming."""
+        config.VEC_CACHE_FLOATS = self.ROWS * self.DIM - 1
+        scored = search._rank(self.con, "sym_vec", self.query, 5, min_sim=0.9999)
+        self.assertEqual([1], [rid for _, rid in scored],
+                         "only the exact match may clear the floor")
+
+    def test_eviction_drops_the_least_recently_used(self):
+        """The cache evicts the LRU variant, not the first one inserted."""
+        config.VEC_CACHE_FLOATS = 10 ** 9
+        config.VEC_CACHE_CAP = 2
+        for upper in (150, 300):
+            search._rank(self.con, "sym_vec", self.query, 3, "id <= ?", (upper,))
+        # Re-querying the first variant makes the second one least recently used.
+        search._rank(self.con, "sym_vec", self.query, 3, "id <= ?", (150,))
+        search._rank(self.con, "sym_vec", self.query, 3, "id <= ?", (450,))
+        self.assertEqual(2, len(search._VEC_CACHE))
+        self.assertEqual({(150,), (450,)}, {k[3] for k in search._VEC_CACHE},
+                         "the re-queried variant must survive eviction")
 
 
 class ToolDescriptionTest(unittest.TestCase):

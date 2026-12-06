@@ -243,9 +243,9 @@ TOOLS = [
          "force": {"type": "boolean", "description": "Full rebuild, including embeddings."}}}},
     {"name": "index_stats",
      "description": "Index state: counts, parser mode (tree-sitter or heuristics), "
-                    "database size, stored head/time, and optional "
-                    "freshness/deep checks. Use it to check index freshness before "
-                    "trusting symbol results.",
+                    "vector-search mode (cached/streaming/off), database size, "
+                    "stored head/time, and optional freshness/deep checks. Use it to "
+                    "check index freshness before trusting symbol results.",
      "inputSchema": {"type": "object", "properties": {
          "freshness": {"type": "boolean", "default": True,
                        "description": "Check indexed files for stale or missing changes "
@@ -898,11 +898,12 @@ def _h_index_stats(con, args):
               "heuristics (install .[treesitter] for grammar parsing)")
     text = ("semantic-memory index\n  root: %s\n  files: %d\n  symbols: %d\n"
             "  calls: %d\n  languages: %s\n  parser: %s\n  embeddings: %s · %s symbols "
-            "with a vector%s" % (
+            "with a vector · vector search: %s%s" % (
                 st["root"], st["files"], st["symbols"], st["calls"],
                 ", ".join("%s:%d" % (k, v) for k, v in st["languages"].items()),
                 parser,
                 "on" if st["embedded"] else "off", st["vector_coverage"],
+                st["vectorMode"],
                 "".join("\n  " + w for w in warnings)))
     extra = []
     if st["staleFiles"] or st["missingFiles"]:

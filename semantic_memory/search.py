@@ -5,10 +5,12 @@ mixed: the LLM finds the code first, then requests only the symbol body it needs
 """
 
 import difflib
+import heapq
 import math
 import os
 import re
 import sqlite3
+from collections import OrderedDict
 
 from . import codeindex, codeparse, config, db, embed, freshness as fresh
 
@@ -88,14 +90,16 @@ def _fts_count(con, table, query, limit, where=None, args=None):
     return [rid for _, rid in scored[:limit]]
 
 
-# The embedding matrix is unpacked once per index generation and kept in memory.
-# Unpacking 50k blobs costs ~0.9 s and dominates the query; against the matrix the
-# same query costs ~0.1 s. db.bump_vecgen() moves the stamp on every vector write,
-# so a rebuild — including one from another process — drops these entries rather
+# P2.3 vector-search memory policy. Within config.VEC_CACHE_FLOATS a vector
+# table is stacked once per index generation and kept in _VEC_CACHE (at most
+# config.VEC_CACHE_CAP filter variants, least-recently-used eviction); over
+# budget it is never stacked — it streams through a bounded top-k in
+# config.VEC_STREAM_ROWS-row chunks, so memory stays at one chunk at any index
+# size. Stacking is one frombuffer view over the joined BLOBs, not per-row
+# Python floats. db.bump_vecgen() moves the stamp on every vector write, so a
+# rebuild — including one from another process — drops these entries rather
 # than answering from embeddings that no longer exist.
-_VEC_CACHE = {}
-_VEC_CACHE_CAP = 4              # filter variants kept in memory
-_VEC_CACHE_FLOATS = 20_000_000  # ~80 MB of float32; larger matrices are not cached
+_VEC_CACHE = OrderedDict()
 
 
 def clear_vector_cache():
@@ -108,12 +112,37 @@ def _db_file(con):
     return listed[-1][2] if listed else ""
 
 
+def _stack_blobs(blobs):
+    """(matrix, norms) stacked from packed float32 BLOBs.
+
+    One frombuffer view over the joined bytes: stacking 50k vectors costs a
+    memcpy instead of 19M Python floats. None when numpy is unavailable or a
+    BLOB is ragged — the caller then falls back to the per-row path.
+    """
+    try:
+        import numpy as np
+    except ImportError:
+        return None
+    try:
+        dim = len(blobs[0]) // 4
+        if dim == 0 or any(len(b) != len(blobs[0]) for b in blobs[1:]):
+            return None
+        mat = np.frombuffer(b"".join(blobs), dtype=np.float32)
+        mat = mat.reshape(len(blobs), dim)
+    except (BufferError, ValueError):
+        return None
+    norms = np.linalg.norm(mat, axis=1)
+    norms[norms == 0] = 1.0
+    return mat, norms
+
+
 def _vector_matrix(con, table, where, args):
     """(vectors, norms, ids) for one filter variant; None if there is no table or no rows."""
     key = (_db_file(con), table, where, tuple(args or []),
            db.meta_get(con, db.VEC_GEN))
     cached = _VEC_CACHE.get(key)
     if cached is not None:
+        _VEC_CACHE.move_to_end(key)  # recently used variants survive eviction
         return cached
     sql = "SELECT id, emb FROM %s" % table
     if where:
@@ -125,19 +154,24 @@ def _vector_matrix(con, table, where, args):
     if not rows:
         return None
     ids = [rid for rid, _ in rows]
-    vectors = [embed.unpack(b) for _, b in rows]
-    try:
-        import numpy as np
-        mat = np.array(vectors, dtype=np.float32)
-        norms = np.linalg.norm(mat, axis=1)
-        norms[norms == 0] = 1.0
-        entry = (mat, norms, ids)
-    except ImportError:
-        norms = [math.sqrt(sum(c * c for c in v)) or 1.0 for v in vectors]
-        entry = (vectors, norms, ids)
-    if sum(len(v) for v in vectors) > _VEC_CACHE_FLOATS:
-        return entry  # too large to hold in RAM; built for this query only
-    if len(_VEC_CACHE) >= _VEC_CACHE_CAP:
+    blobs = [b for _, b in rows]
+    stacked = _stack_blobs(blobs)
+    if stacked is not None:
+        entry = (stacked[0], stacked[1], ids)
+    else:
+        vectors = [embed.unpack(b) for b in blobs]
+        try:
+            import numpy as np
+            mat = np.array(vectors, dtype=np.float32)
+            norms = np.linalg.norm(mat, axis=1)
+            norms[norms == 0] = 1.0
+            entry = (mat, norms, ids)
+        except ImportError:
+            norms = [math.sqrt(sum(c * c for c in v)) or 1.0 for v in vectors]
+            entry = (vectors, norms, ids)
+    if sum(map(len, blobs)) // 4 > config.VEC_CACHE_FLOATS:
+        return entry  # over budget after all; built for this query only
+    if len(_VEC_CACHE) >= config.VEC_CACHE_CAP:
         _VEC_CACHE.pop(next(iter(_VEC_CACHE)))
     _VEC_CACHE[key] = entry
     return entry
@@ -160,18 +194,105 @@ def _score_matrix(entry, query):
         return scored
 
 
+def _exceeds_cache_budget(con, table, where, args):
+    """True when the table is too large to stack into the in-memory cache.
+
+    COUNT(*) times the vector width, both cheap probes run before stacking:
+    the decision is what keeps a huge index off the stacking path, so it must
+    be made before the stack, not after.
+    """
+    clause = " WHERE " + where if where else ""
+    try:
+        total = con.execute("SELECT COUNT(*) FROM %s%s" % (table, clause),
+                            args or []).fetchone()[0]
+        if not total:
+            return False
+        (width,) = con.execute("SELECT length(emb) FROM %s%s LIMIT 1"
+                               % (table, clause), args or []).fetchone()
+    except sqlite3.OperationalError:
+        return False  # no table: _vector_matrix reports that as no rows
+    return total * ((width or 0) // 4) > config.VEC_CACHE_FLOATS
+
+
+def _heap_push(heap, score, rid, limit):
+    """Keep (score, rid) in the min-heap of the best `limit` scores seen."""
+    if len(heap) < limit:
+        heapq.heappush(heap, (score, rid))
+    elif score > heap[0][0]:
+        heapq.heapreplace(heap, (score, rid))
+
+
+def _stream_topk(con, table, where, args, query, limit, min_sim):
+    """Bounded-memory cosine top-k: stream the table in chunks, keep the best scores.
+
+    The scan still covers every vector — ranking is exact either way — but a
+    table over the cache budget costs one chunk of memory per query instead of
+    a full matrix, so a 200k-symbol index behaves like an 8k one.
+    """
+    if limit <= 0:
+        return []
+    clause = " WHERE " + where if where else ""
+    heap = []  # min-heap of (score, id): the best `limit` scores seen so far
+    try:
+        import numpy as np
+        q = np.asarray(query, dtype=np.float32)
+        qnorm = float(np.linalg.norm(q)) or 1.0
+    except ImportError:
+        np = None
+        qnorm = math.sqrt(sum(c * c for c in query)) or 1.0
+    cur = con.execute("SELECT id, emb FROM %s%s" % (table, clause), args or [])
+    while True:
+        batch = cur.fetchmany(config.VEC_STREAM_ROWS)
+        if not batch:
+            break
+        stacked = _stack_blobs([b for _, b in batch]) if np is not None else None
+        if stacked is not None:
+            mat, norms = stacked
+            scores = (mat @ q) / qnorm / norms
+            for score, (rid, _) in zip(scores.tolist(), batch):
+                if min_sim is None or score >= min_sim:
+                    _heap_push(heap, score, rid, limit)
+        else:
+            # No numpy, or a ragged BLOB: score row by row in Python.
+            for rid, blob in batch:
+                vec = embed.unpack(blob)
+                score = (sum(a * b for a, b in zip(query, vec))
+                         / (qnorm * (math.sqrt(sum(c * c for c in vec)) or 1.0)))
+                if min_sim is None or score >= min_sim:
+                    _heap_push(heap, score, rid, limit)
+    return sorted(heap, reverse=True)
+
+
+def _rank(con, table, query, limit, where=None, args=None, min_sim=None):
+    """Cosine top-`limit` of one vector table against a query vector.
+
+    Within the cache budget the table is stacked once per generation and kept;
+    over budget it streams through the heap, so memory stays bounded either way.
+    """
+    key = (_db_file(con), table, where, tuple(args or []),
+           db.meta_get(con, db.VEC_GEN))
+    cached = _VEC_CACHE.get(key)
+    if cached is not None:
+        _VEC_CACHE.move_to_end(key)
+        scored = _score_matrix(cached, query)
+    elif _exceeds_cache_budget(con, table, where, args):
+        return _stream_topk(con, table, where, args, query, limit, min_sim)
+    else:
+        entry = _vector_matrix(con, table, where, args)
+        if entry is None:
+            return []
+        scored = _score_matrix(entry, query)
+    if min_sim is not None:
+        scored = [pair for pair in scored if pair[0] >= min_sim]
+    return scored[:limit]
+
+
 def _vec(con, table, query, limit, where=None, args=None, min_sim=None,
          return_scores=False):
     vectors = embed.embed([query[:config.MAX_EMBED_CHARS]])
     if not vectors:
         return []
-    entry = _vector_matrix(con, table, where, args)
-    if entry is None:
-        return []
-    scored = _score_matrix(entry, vectors[0])
-    if min_sim is not None:
-        scored = [pair for pair in scored if pair[0] >= min_sim]
-    scored = scored[:limit]
+    scored = _rank(con, table, vectors[0], limit, where, args, min_sim)
     return scored if return_scores else [rid for _, rid in scored]
 
 
@@ -574,6 +695,16 @@ def _unindexed_files(con, root):
     return sorted(live - indexed)
 
 
+def _vector_mode(con, vecs):
+    """cached | streaming | off: the scan shape for the current vector table."""
+    if not vecs:
+        return "off"
+    (width,) = con.execute("SELECT length(emb) FROM sym_vec LIMIT 1").fetchone()
+    if vecs * ((width or 0) // 4) > config.VEC_CACHE_FLOATS:
+        return "streaming"
+    return "cached"
+
+
 def stats(con, freshness=True, deep=False):
     facts = con.execute("SELECT COUNT(*) FROM fact").fetchone()[0]
     syms = con.execute("SELECT COUNT(*) FROM sym").fetchone()[0]
@@ -598,6 +729,9 @@ def stats(con, freshness=True, deep=False):
             "embedded": db.meta_get(con, "embedded") == "1",
             "vector_symbols": vecs, "vector_total": syms,
             "vector_coverage": "%d/%d" % (vecs, syms),
+            # P2.3: which scan shape the current index size implies — the cached
+            # matrix, bounded streaming chunks, or nothing to scan at all
+            "vectorMode": _vector_mode(con, vecs),
             "root": root,
             "dbPath": db_path,
             "dbBytes": _file_size(db_path),
@@ -618,8 +752,14 @@ def stats_warnings(st):
     """Actionable index warnings shared by the MCP text and the CLI."""
     warnings = []
     if st["symbols"] > config.ANN_WARN:
-        warnings.append("warning: %d symbols; vector search is a brute-force scan; "
-                        "scope the index or use exact-token search" % st["symbols"])
+        # P2.3: name the actual scan shape so the warning points at the real
+        # escape hatches instead of a generic "brute-force" scare.
+        how = ("streams the vector table in bounded chunks"
+               if st.get("vectorMode") == "streaming"
+               else "scans a cached vector matrix")
+        warnings.append("warning: %d symbols; meaning search %s (no ANN index); "
+                        "exact-token queries and fast mode never scan — narrow "
+                        "with lang/glob, or use text_search" % (st["symbols"], how))
     if st["vector_symbols"] != st["vector_total"]:
         warnings.append("warning: %s of %s symbols have no vector, so they are "
                         "invisible to meaning search; run index_rebuild with "

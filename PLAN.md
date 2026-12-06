@@ -496,6 +496,24 @@ Add benchmark cases for:
 
 ### P2.3 Make large-index scalability explicit
 
+**Status: done** — vector search now has an explicit memory policy instead of a
+warning-only story. Within `VEC_CACHE_FLOATS`
+(`SEMANTIC_MEMORY_VEC_CACHE_FLOATS`, default 20M float32 ≈ 80 MB) a table is
+stacked once per index generation with a single `np.frombuffer` view over the
+joined BLOBs — a memcpy instead of millions of Python floats — and kept in an
+LRU cache of at most `VEC_CACHE_CAP` filter variants
+(`SEMANTIC_MEMORY_VEC_CACHE_ENTRIES`). Over budget the table is never stacked:
+`_stream_topk` scans it in `VEC_STREAM_ROWS`-row chunks
+(`SEMANTIC_MEMORY_VEC_STREAM_ROWS`, default 4096) through a bounded top-k heap,
+so memory stays at one chunk at any index size. Ranking is exact either way.
+`stats` gains `vectorMode` (`cached`/`streaming`/`off`), surfaced by
+`index_stats` and the CLI, and the above-`ANN_WARN` warning now names the
+actual scan shape and points at `text_search`/`fast` mode. ANN backends stay
+reserved behind the `vec` extra; incremental embedding updates already existed
+(`index_paths` embeds only changed files, `index_root` heals missing vectors).
+Bench: an over-budget 8000-vector table streams in 0.07 s with a ranking
+identical to the cached scan; exact queries still never scan.
+
 **Problem**
 
 The vector table currently holds embeddings in SQLite and brute-force scans them. It warns above 50k symbols, but the warning alone does not solve the problem.
@@ -555,7 +573,7 @@ Be careful not to mix facts and code in one ranked list unless the answer format
 7. Done — adaptive vector branch + `fast` mode; exact queries never scan the vectors (P1.4).
 8. Done — configurable index coverage; hidden and non-code files go through `text_search` (P1.1).
 9. Done — optional tree-sitter parsing for non-Python languages (P2.1).
-10. Improve large-scale vector scalability.
+10. Done — large-index vector scalability: bounded streaming scan over the cache budget, LRU matrix cache, mode-aware warnings (P2.3).
 
 ## Non-goals
 

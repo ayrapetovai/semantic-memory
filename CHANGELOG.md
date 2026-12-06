@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Large-index vector scalability (P2.3)**: vector tables now have an explicit
+  memory policy. Within `SEMANTIC_MEMORY_VEC_CACHE_FLOATS` (default 20M
+  float32 ≈ 80 MB) a table is stacked once per index generation with a single
+  `frombuffer` view over the joined BLOBs — a memcpy instead of millions of
+  Python floats — and kept in an LRU cache of at most
+  `SEMANTIC_MEMORY_VEC_CACHE_ENTRIES` filter variants. Over budget the table is
+  never stacked: the scan streams it in `SEMANTIC_MEMORY_VEC_STREAM_ROWS`-row
+  chunks (default 4096) through a bounded top-k heap, so memory stays at one
+  chunk at any index size and a 200k-symbol index behaves like an 8k one.
+  Ranking is exact either way. `index_stats` gains a `vectorMode` field
+  (`cached`/`streaming`/`off`) and the above-`ANN_WARN` warning now names the
+  actual scan shape and points at `text_search`/`fast` mode instead of a
+  generic brute-force scare. Bench: an over-budget 8000-vector table streams in
+  0.07 s with a ranking identical to the cached scan; exact queries still never
+  scan. The `vec` (sqlite-vec) extra stays reserved for a future ANN backend.
 - **Optional tree-sitter parsing for non-Python languages (P2.1)**: new
   `codeparse_ts.py` parses JavaScript/TypeScript (incl. TSX), Go, Rust, Java,
   Kotlin, C/C++, Ruby and PHP with real tree-sitter grammars when the new

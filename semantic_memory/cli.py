@@ -113,8 +113,9 @@ def main(argv=None):
         print("facts: %d · files: %d · symbols: %d · calls: %d"
               % (st["facts"], st["files"], st["symbols"], st["calls"]))
         print("languages: %s" % ", ".join("%s:%d" % kv for kv in st["languages"].items()))
-        print("embeddings: %s · %s symbols with a vector · model: %s" %
-              ("on" if st["embedded"] else "off", st["vector_coverage"], config.MODEL_NAME))
+        print("embeddings: %s · %s symbols with a vector · vector search: %s · model: %s"
+              % ("on" if st["embedded"] else "off", st["vector_coverage"],
+                 st["vectorMode"], config.MODEL_NAME))
         print("db: %s · %d bytes · wal %d · shm %d"
               % (st["dbPath"] or "(memory)", st["dbBytes"], st["walBytes"], st["shmBytes"]))
         print("head: %s · %s" % (st["indexHead"] or "(none)",

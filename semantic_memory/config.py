@@ -59,8 +59,16 @@ MIN_VECTOR_STRONG_SIM = float(os.environ.get("SEMANTIC_MEMORY_STRONG_SIM", "0.70
 DEDUPE_SIM = float(os.environ.get("SEMANTIC_MEMORY_DEDUPE_SIM", "0.92"))
 # `memory_lint` marks facts older than this as stale candidates.
 STALE_DAYS = int(os.environ.get("SEMANTIC_MEMORY_STALE_DAYS", "180"))
-# Above this many symbols the brute-force vector scan deserves a warning.
+# Above this many symbols the vector scan deserves a warning.
 ANN_WARN = 50_000
+# P2.3 vector-search memory policy. Within VEC_CACHE_FLOATS (float32 values,
+# ~4 bytes each) a vector table is stacked once per index generation and kept
+# in the matrix cache, at most VEC_CACHE_CAP filter variants (LRU eviction).
+# Over budget a table is never stacked: it streams through a bounded top-k in
+# VEC_STREAM_ROWS-row chunks, so memory stays at one chunk at any index size.
+VEC_CACHE_CAP = int(os.environ.get("SEMANTIC_MEMORY_VEC_CACHE_ENTRIES", "4"))
+VEC_CACHE_FLOATS = int(os.environ.get("SEMANTIC_MEMORY_VEC_CACHE_FLOATS", "20000000"))
+VEC_STREAM_ROWS = int(os.environ.get("SEMANTIC_MEMORY_VEC_STREAM_ROWS", "4096"))
 # code_search ranking: hits on test/bench/fixture paths (TEST_PATH_GLOBS) are
 # scaled by this in the default ranking — visible, but below comparable source
 # hits. scope: "source" excludes them, scope: "tests" searches only them.
