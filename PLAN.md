@@ -20,7 +20,7 @@ evidence against per-task rubrics. Full transcripts, rubrics and repro steps:
 | F1 | hard gate (T10 FAIL) | No floor on the FTS side: a fully OOV natural-language question returns low-score stopword-OR hits instead of miss guidance | P3.1 (done) |
 | F2 | minor (T7 observation) | Fact links never resolve for non-code files: `LINK_EXTS` advertises yaml/toml/json/md/... but `_file_link` queries only the code-indexed `file` table | P3.2 (done) |
 | F3 | protocol note (T4) | Staleness is a long-lived-session phenomenon: `open_db` refreshes the index on process start, so per-process restarts hide the stale marker entirely. Not a bug — matches the documented design | P3.3 (done) |
-| F4 | minor (T3) | Unknown exact keys bootstrap in two steps: module-level env constants are not symbols, so `code_search` cannot find `SEMANTIC_MEMORY_VEC_STREAM_ROWS` at `config.py:71`; the working chain is fact → `text_search` | P3.4 |
+| F4 | minor (T3) | Unknown exact keys bootstrap in two steps: module-level env constants are not symbols, so `code_search` cannot find `SEMANTIC_MEMORY_VEC_STREAM_ROWS` at `config.py:71`; the working chain is fact → `text_search` | P3.4 (done) |
 | F5 | note (T9, corpus effect) | One-shot recall no longer returns both halves of a compound "who X and why Y" question: the "why" fact (`#measurement:8`) ranks 6th against the default k=5 after corpus growth. A/B-proven independent of P3.1 (identical ranking with filtering on/off); the task's second call recovers it. Future direction: per-subquestion coverage | candidate |
 
 ## Carried-over constraints
@@ -348,6 +348,48 @@ every module's constants, and against the narrow-index principle (P1.1).
 - Queries without ALL_CAPS tokens, and queries whose hits do contain the token,
   are byte-for-byte unchanged. Unit test pins both directions.
 
+### Execution note (2026-12-06, shipped)
+
+Shipped as specified. `_exact_key_hint` (next to the handler in
+`mcp_server.py`) extracts ALL_CAPS tokens from the query with
+`[A-Z][A-Z0-9_]{3,}`; when the query carries at least one and no hit's
+caller-visible text (qual, sig, doc, path — the fields `code_search` returns,
+matched case-sensitively because an exact key is case-exact) contains any of
+them, one bounded line is appended:
+`exact keys/identifiers live outside the symbol index — use text_search`. The
+JSON view carries the same pointer as a `hint` key, so the two views cannot
+drift. The empty-result path returns before the hint and keeps its existing
+message untouched. The README gains the two-step-chain paragraph (the symbol
+index covers symbols, not assignments; memory → name, `text_search` →
+location), and the CHANGELOG notes for P3.1–P3.4 ride with this commit, per
+the implementation order.
+
+One acceptance-criterion clarification worth recording: criterion 1's quoted
+T3 query ("env var controls streaming row chunk size for vector scans")
+carries no ALL_CAPS token, so under the mechanical firing rule it cannot
+fire — and criterion 2 requires exactly such queries to be unchanged. Read
+together they are scenario + contract: the hint serves the T3 chain, and the
+call that actually fires is the chain's second step — a `code_search` carrying
+the key name memory supplied (`SEMANTIC_MEMORY_VEC_STREAM_ROWS`), whose hits
+are the related functions and none of which carries the key. The Change
+section's mechanical rule and criterion 2's byte-for-byte silence are the
+contract; the tests pin all four directions: fires (text ends with the line,
+JSON carries `hint`), silent when a hit's doc carries the token, silent
+without a token (data shape pinned exactly), and the empty path unchanged.
+
+Verified live on this repo — the T3 chain's second step: `code_search
+"SEMANTIC_MEMORY_VEC_STREAM_ROWS"` returns the streaming functions and ends
+with the pointer, JSON `hint` included. One pre-existing quirk observed and
+left alone (out of scope): the `useEmbed=false` ranking path (`_fts_count`)
+matches tokens case-sensitively against lowercased text, so an ALL_CAPS probe
+comes back empty there and the hint never fires — the empty-path message
+(which the spec keeps untouched) already guides the caller, and the BM25 path
+used by default and by `fast` is case-insensitive.
+
+Gates: ruff clean; 209 unit tests OK (+4); bench gates 16 OK; fallback sim
+209 OK (29 skips) — the fixture hits arrive via FTS alone, so both embedding
+modes exercise the same paths.
+
 ## Implementation order
 
 1. **P3.1** — stopword filtering + collision rule + tests → gates.
@@ -358,8 +400,8 @@ every module's constants, and against the narrow-index principle (P1.1).
    **(Done — shipped as specified; see the execution note.)**
 3. **P3.3 + P3.4** — README/CHANGELOG notes; the optional `code_search` hint
    with its tests → gates.
-   **(P3.3 done — README paragraph shipped; the CHANGELOG notes ride with
-   P3.4.)**
+   **(Done — P3.3 README paragraph and the P3.4 hint shipped; the CHANGELOG
+   notes for P3.1–P3.4 ride with the P3.4 commit. See the execution notes.)**
 4. **Final verification** — full gate sweep (below), usefulness bench re-run
    (T10 must flip to PASS; T4 via `bench/usefulness_stale.py`; T1/T2/T3/T8/T9
    evidence must be preserved), append a new run-log entry to

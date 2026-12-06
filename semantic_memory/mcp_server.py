@@ -11,6 +11,7 @@ symbol body only on request, not JSON fragments.
 
 import json
 import os
+import re
 import sys
 
 from . import codeindex, codeparse_ts, config, db, embed, facts, freshness, search, textsearch
@@ -556,6 +557,35 @@ class ToolResult:
         return self.text
 
 
+# P3.4 (F4): module-level constants are assignments, not symbols, so an
+# ALL_CAPS key probe ("SEMANTIC_MEMORY_VEC_STREAM_ROWS") can return the
+# related functions without ever carrying the key itself. When the queried key
+# is absent from every hit, one bounded line closes the bootstrap chain:
+# memory supplies the name, text_search pins its location.
+_CAPS_TOKEN_RE = re.compile(r"[A-Z][A-Z0-9_]{3,}")
+_EXACT_KEY_HINT = ("exact keys/identifiers live outside the symbol index — "
+                   "use text_search")
+
+
+def _exact_key_hint(query, hits):
+    """The pointer text when no hit carries a queried ALL_CAPS token.
+
+    Fires only when the query contains an ALL_CAPS identifier token (4+ chars)
+    and none of the hits' caller-visible text (qual, sig, doc, path) contains
+    any of them, matched case-sensitively: an exact key is case-exact. Empty
+    results keep their own message and never reach this.
+    """
+    tokens = _CAPS_TOKEN_RE.findall(query)
+    if not tokens:
+        return None
+    for s in hits:
+        text = "%s\n%s\n%s\n%s" % (s.get("qual") or "", s.get("sig") or "",
+                                   s.get("doc") or "", s.get("file") or "")
+        if any(t in text for t in tokens):
+            return None
+    return _EXACT_KEY_HINT
+
+
 def _h_code_search(con, args):
     query = args.get("query", "")
     preview = _code_preview_args(args, bool(args.get("compact")))
@@ -604,8 +634,12 @@ def _h_code_search(con, args):
     stale_lines, stale = freshness.stale_report(
         [s.get("freshness") for s in hits])
     parts.extend(stale_lines)
-    return ToolResult({"query": query, "hits": hits, "stale": stale},
-                      "\n".join(parts))
+    data = {"query": query, "hits": hits, "stale": stale}
+    hint = _exact_key_hint(query, hits)
+    if hint:
+        parts.append(hint)
+        data["hint"] = hint  # the JSON view carries the same pointer
+    return ToolResult(data, "\n".join(parts))
 
 
 def _text_search_text(result):

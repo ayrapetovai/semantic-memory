@@ -215,6 +215,9 @@ every call (name + arguments) per task.
   `SEMANTIC_MEMORY_VEC_STREAM_ROWS`, then `text_search` pins
   `config.py:71`. Consistent with the documented division (exact config keys
   belong to `text_search`), but the name has to come from memory first.
+  **Addressed by P3.4** — the two-step chain is documented in the README, and
+  a `code_search` whose query carries an ALL_CAPS token that none of the hits
+  contains now ends with a bounded `text_search` pointer (JSON: `hint`).
 - Fixture lesson (not a product issue): the superseded marker lives **inside
   the date prefix** — `- (2026-01-01, superseded 2026-11-15) text`. A marker
   appended to the body is parsed as active text and gets indexed (the first

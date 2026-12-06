@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+- **Exact-key bootstrap hint; session-scoped staleness documented (P3.3,
+  P3.4)**: module-level constants are assignments, not symbols, so an unknown
+  exact key bootstraps in two steps — memory (`recall`/`facts_search`)
+  supplies the name, `text_search` pins its location. The README states that
+  chain (and that `code_search` covers symbols, not assignments), and
+  `code_search` closes it at query time: when the query carries an ALL_CAPS
+  identifier token (4+ chars) that appears in none of the hits'
+  caller-visible text or paths, the answer ends with one bounded line —
+  `exact keys/identifiers live outside the symbol index — use text_search` —
+  mirrored as a `hint` key in the JSON view. Queries without such a token,
+  queries whose hits carry it, and the empty-result path are unchanged. The
+  README also documents the session-scoped index refresh: every fresh server
+  process refreshes the index at startup, so staleness only arises inside a
+  long-lived session — the normal MCP deployment shape — and
+  `index_rebuild(path=...)` is the in-session refresh that needs no restart.
+- **Honest fact links for non-code files (P3.2)**: `fact_links` advertised
+  yaml/toml/json/md/txt paths but resolved only against the code-indexed
+  `file` table, so a bullet naming `config/app.yaml` linked to nothing.
+  `_file_link` now dispatches on the extension: code extensions resolve
+  against the index exactly as before — table-first, exact-then-unique-suffix,
+  so links follow the index state — while non-code extensions resolve by
+  exact-path existence under the recorded project root, gated by the code
+  walk's directory rules (`SKIP_DIRS`, hidden directories outside the
+  whitelist), `SKIP_SUFFIXES` and `safe_path`. One stat per token, no walk;
+  bare non-code basenames stay unresolved (v1, exact-path only). The
+  `facts_search` description no longer claims links go "into the code index".
+- **Lexical noise floor for search (P3.1)**: `query_tokens` drops a small
+  curated set of English stopwords from FTS matching, so an out-of-vocabulary
+  question cannot ride "is"/"the"/"to" into an answer; a query that is all
+  stopwords keeps its raw tokens, so literal stopword searches still work.
+  The same filtering feeds the vec-only strong-sim check, removing spurious
+  shared tokens there. `recall`'s `Nothing matches ...` miss guidance now
+  also reaches the default text view, not just the JSON payload. The broader
+  collision rule planned alongside this was implemented, measured and dropped:
+  exact-token FTS has no stemming, so prose questions routinely share exactly
+  one token form with their answer ("floors"/"floor"), and the rule dropped
+  legitimate hits without improving the OOV case.
 - **Project memory usefulness (P2.4)**: new `recall` tool (18th tool) answers
   "where is it and why did we decide this?" in one round trip: facts and code
   symbols are searched with the same query and returned as separate sections

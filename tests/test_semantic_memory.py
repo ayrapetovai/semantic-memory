@@ -844,6 +844,91 @@ def notes():
         self.assertIn("links: config/app.yaml", fact_part)
 
 
+class CapsKeyHintTest(unittest.TestCase):
+    """P3.4 (F4): an ALL_CAPS key probe no hit carries points at text_search.
+
+    Module-level constants are assignments, not symbols, so `code_search` can
+    return the related functions without ever carrying the key itself; one
+    bounded pointer closes the bootstrap chain — memory supplies the name,
+    `text_search` pins its location. Queries without such a token, and queries
+    whose hits carry it, are unchanged (and the empty-result message stays).
+    """
+
+    APP = '''"""Pool knobs."""
+
+MAX_QUEUE = 100  # module constant: an assignment, not a symbol (F4)
+
+
+def run_pool(jobs):
+    """Run jobs over the worker pool."""
+    return [job for job in jobs]
+
+
+def set_pool_size(n):
+    """Set WORKER_POOL_SIZE for the pool."""
+    return n
+'''
+
+    @classmethod
+    def setUpClass(cls):
+        cls._cwd = os.getcwd()
+        cls._tmp = tempfile.mkdtemp()
+        os.chdir(cls._tmp)  # the code root for MCP and CLI is the process cwd
+        os.makedirs(os.path.join(cls._tmp, "src"), exist_ok=True)
+        with open(os.path.join(cls._tmp, "src", "app.py"), "w", encoding="utf-8") as f:
+            f.write(cls.APP)
+        # A per-class database: the shared SEMANTIC_MEMORY_DB path belongs to
+        # the main fixture, and roots must not leak into each other.
+        cls.con = db.connect(os.path.join(cls._tmp, "hint.db"))
+        codeindex.index_root(cls.con, cls._tmp)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.con.close()
+        os.chdir(cls._cwd)
+        shutil.rmtree(cls._tmp, ignore_errors=True)
+
+    def test_hint_fires_when_no_hit_carries_the_key(self):
+        # "POOL" FTS-matches both docs; the queried key itself (case-exact)
+        # is in neither hit's qual, sig, doc or path.
+        data = json.loads(mcp_server.call_tool(
+            self.con, "code_search", {"query": "POOL_LIMIT", "format": "json"}))
+        self.assertTrue(data["hits"])
+        self.assertEqual(mcp_server._EXACT_KEY_HINT, data["hint"])
+        text = mcp_server.call_tool(self.con, "code_search", {"query": "POOL_LIMIT"})
+        self.assertTrue(text.endswith(mcp_server._EXACT_KEY_HINT))
+
+    def test_silent_when_a_hit_carries_the_key(self):
+        # set_pool_size's doc carries WORKER_POOL_SIZE verbatim: evidence in
+        # the hits, so nothing is appended and the data shape is unchanged.
+        data = json.loads(mcp_server.call_tool(
+            self.con, "code_search", {"query": "WORKER_POOL_SIZE", "format": "json"}))
+        self.assertTrue(data["hits"])
+        self.assertEqual({"query", "hits", "stale"}, set(data))
+        text = mcp_server.call_tool(self.con, "code_search", {"query": "WORKER_POOL_SIZE"})
+        self.assertNotIn(mcp_server._EXACT_KEY_HINT, text)
+
+    def test_silent_without_a_caps_token(self):
+        data = json.loads(mcp_server.call_tool(
+            self.con, "code_search", {"query": "worker pool jobs", "format": "json"}))
+        self.assertTrue(data["hits"])
+        self.assertEqual({"query", "hits", "stale"}, set(data))
+        text = mcp_server.call_tool(self.con, "code_search", {"query": "worker pool jobs"})
+        self.assertNotIn(mcp_server._EXACT_KEY_HINT, text)
+
+    def test_empty_result_message_unchanged(self):
+        # An ALL_CAPS token with zero hits keeps the existing empty-result
+        # message: no pointer is appended to either view.
+        text = mcp_server.call_tool(self.con, "code_search",
+                                    {"query": "ZZZQQQ", "useEmbed": False})
+        self.assertIn("exact tokens", text)
+        self.assertNotIn(mcp_server._EXACT_KEY_HINT, text)
+        data = json.loads(mcp_server.call_tool(self.con, "code_search",
+                                               {"query": "ZZZQQQ", "useEmbed": False,
+                                                "format": "json"}))
+        self.assertEqual({"query", "hits", "message"}, set(data))
+
+
 class VectorCostTest(unittest.TestCase):
     """P1.4: the vector branch runs only when exact tokens cannot fill the answer.
 

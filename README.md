@@ -503,6 +503,16 @@ as `.ext=language` pairs. Re-indexing drops files that are no longer covered,
 and `index_stats` (MCP and CLI) prints the active globs when they are not the
 default. Everything the index does not cover — configs, docs, markdown, yaml,
 hidden files — belongs to `text_search`.
+**Exact keys bootstrap in two steps.** Module-level constants
+(`SEMANTIC_MEMORY_VEC_STREAM_ROWS = ...`) are assignments, not symbols: the
+symbol index covers functions, classes and methods, so a `code_search` for an
+exact key returns the related mechanisms but never the key's name or location.
+Memory supplies the name (`recall`/`facts_search`), `text_search` pins its
+location — and a `code_search` whose query carries an ALL_CAPS token that none
+of the hits contains ends with a bounded pointer:
+`exact keys/identifiers live outside the symbol index — use text_search` (the
+JSON view carries the same pointer as `hint`). Queries without such a token,
+and queries whose hits carry it, are unchanged.
 Stale results are actionable, never silent: `code_search`, `symbol`, `callers`,
 `references`, `file_outline` and `project_map` append one line per stale file —
 `stale: file changed since index; call index_rebuild(path="...")` — and the JSON
