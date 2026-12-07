@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Compliance validation: offline gate + Mode B T11 (P4.2)**:
+  `decisions_for` now has both proof layers. The offline gate adds a
+  `decisions` group to the facts bench (`bench/test_quality.py`,
+  `bench/queries.json`, fixture `bench/fixtures/facts_topics/governance.md`):
+  path- and symbol-governance queries against known governing facts, plus a
+  superseded-bullet trap and a dead-path trap that must govern nothing —
+  recall@k/precision@k floor 0.80, measured 1.00/1.00 with the existing
+  facts metrics unchanged (0.875/0.875/0.875). Mode B gains task T11: a
+  fresh fixture root with a planted violation (`src/retry.py`'s fixed
+  one-second sleep against the recorded exponential-backoff decision) and a
+  clean file (`src/limits.py` governed by the never-bypass rate-limiter
+  decision); the rubric requires the governing decision cited, the
+  violation flagged, and the clean file passed — no blanket-violation
+  sweep. The run scored 11/11 with all three hard gates; the fixture-side
+  regression tasks (T5–T8, T10) and the stale flow (T4) re-verified on the
+  grown fixture, session A (T1–T3, T9) re-verified on the repo itself.
 - **`decisions_for` — the compliance query (P4.1)**: new tool (the 19th)
   inverts `fact_links`: "which decisions govern this file or symbol?" — the
   behavioral-sanity query behind refactoring and code review. A fact governs

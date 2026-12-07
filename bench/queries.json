@@ -37,6 +37,15 @@
     {"q": "path traversal rejection", "expect": ["conventions:2"], "k": 5},
     {"q": "no tree scan on recall", "expect": ["conventions:3"], "k": 5}
   ],
+  "decisions": [
+    {"path": "engine.py", "expect": ["governance:1", "governance:2"], "k": 5},
+    {"path": "bridge.py", "expect": ["governance:3"], "k": 5},
+    {"path": "search.py", "expect": ["governance:4"], "k": 5},
+    {"symbol": "RankCache.remember", "expect": ["governance:1", "governance:2"], "k": 5},
+    {"symbol": "RankCache.forget", "expect": ["governance:1", "governance:2",
+                                                "governance:5"], "k": 5},
+    {"path": "legacy/config.yaml", "expect": [], "k": 5}
+  ],
   "nonsense": [
     {"q": "zzzqqqxxxyyy plugh", "expect": [], "k": 5}
   ],

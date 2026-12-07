@@ -165,6 +165,33 @@ proving an LLM can actually run a compliance check with it.
 - T11 PASSes on a fresh fixture run: the planted violation is flagged with
   its governing decision cited; clean code passes; T1–T10 keep their evidence.
 
+#### Execution note (2026-12-07, shipped)
+
+Shipped as specified. Open item resolved: the plan's default won —
+`bench/fixtures/usefulness_root/` gained `memory/governance.md` (backoff +
+never-bypass bullets, one superseded fixed-delay trap) plus `src/retry.py`
+(planted violation: `retry_call` sleeps a fixed second) and `src/limits.py`
+(clean: `RateLimiter.allow`). `memory/decisions.md` stays untouched — T5
+pins `#decisions:6` after `facts_add`, and the governance vocabulary avoids
+the T6–T8/T10 question space so the fixture growth cannot move those
+verdicts. Offline gate: `bench/fixtures/facts_topics/governance.md` + a
+`decisions` group in `queries.json` (three path queries, two symbol
+queries incl. the qual-only `RankCache.forget`, one dead-path trap
+governing nothing, the superseded bullet never indexed — `num` slots are
+consumed by superseded bullets, so expectations account for that);
+`test_decisions_for_gate` at the same 0.80 floor, measured 1.00/1.00 with
+facts unchanged at 0.875/0.875/0.875 (facts noise@k moved 0.333 → 0.383 —
+reported, not gated). Mode B: T11 ran on a fresh `--new-fixture` root,
+PASS in 2 of 4 budgeted calls (one `decisions_for` batch, one `file_read`
+batch); fixture-side regression T5–T8/T10 and T4 re-verified, session A
+T1–T3/T9 re-verified on the repo — 11/11, all three hard gates. F5 shape
+recurred a third time (T9's compound query misses `#measurement:8`; the
+narrowed follow-up recovers it at rank 2) — unchanged by P4, P4.3's final
+sweep re-measures. Run-log entry in `bench/usefulness.md` with transcripts
+under `/tmp/opencode/p42/`. Gates: ruff clean, 215 unit OK, bench 17 OK,
+fallback sim 215 OK (29 skips). README measurement sentence refreshed
+(facts 0.94 → 0.875 measured, `decisions_for` 1.00 added).
+
 ### P4.3 — `review_brief` (the 20th tool)
 
 #### Problem

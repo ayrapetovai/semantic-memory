@@ -22,6 +22,7 @@ from bench import score  # noqa: E402
 CODE_RECALL = 0.85
 CODE_MRR = 0.60
 FACTS_PRECISION = 0.80
+DECISIONS_PRECISION = 0.80  # P4.2: decisions_for gate, same floor as facts
 LATENCY_P95 = 0.20  # seconds, warm recall on the small fixture
 VECTOR_SYMBOLS = 8000
 STRONG_LATENCY = 0.25      # seconds: an exact query must not scan the vectors
@@ -84,6 +85,22 @@ class QualityTest(unittest.TestCase):
         stats = score.summarize(rows, 5)
         print("facts:", stats)
         self.assertGreaterEqual(stats["precision@k"], FACTS_PRECISION, stats)
+
+    def test_decisions_for_gate(self):
+        # P4.2: the compliance query on the same fixture — known governing
+        # facts per file/symbol, plus a dead-path trap that must govern
+        # nothing (the superseded governance bullet is never indexed).
+        rows = []
+        for case in self.queries["decisions"]:
+            view = search.decisions_for(self.con, path=case.get("path"),
+                                        symbol=case.get("symbol"), k=case["k"])
+            got = ["%s:%d" % (h["topic"], h["num"]) for h in view["hits"]]
+            rows.append({"q": case.get("path") or case["symbol"],
+                         "expect": case["expect"], "got": got})
+        stats = score.summarize(rows, 5)
+        print("decisions:", stats)
+        self.assertGreaterEqual(stats["recall@k"], DECISIONS_PRECISION, stats)
+        self.assertGreaterEqual(stats["precision@k"], DECISIONS_PRECISION, stats)
 
     def test_nonsense_injects_nothing(self):
         for row in self.fact_rows("nonsense"):

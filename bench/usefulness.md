@@ -60,7 +60,10 @@ Each response is one JSON-RPC line; the answer text is `result.content[0].text`.
 |---|---|
 | `src/service.py` + `src/api/service.py` | two files with the same basename: bare-basename fact links must resolve to nothing, unique-suffix links must resolve |
 | `tests/test_service.py` | a test double crowding `load_config` |
+| `src/retry.py` | T11's planted violation: `retry_call` sleeps a fixed one second — the superseded backoff behavior |
+| `src/limits.py` | T11's clean file: `RateLimiter.allow` is the single entry point |
 | `memory/decisions.md` | 5 active bullets incl. one `superseded` pipenv bullet, a bullet naming `api/service.py`, one naming bare `service.py` |
+| `memory/governance.md` | T11's governing decisions: exponential-backoff and never-bypass bullets + one superseded fixed-delay bullet (trap) |
 | `memory/chat.md` | a noise topic present in `topics_list` |
 | `config/app.yaml` | a knob (`log_level: debug`) that only `text_search` can reach — the coverage layer |
 | `requirements.txt`, `README.md` | realism; the venv fact references requirements.txt |
@@ -69,7 +72,7 @@ Each response is one JSON-RPC line; the answer text is `result.content[0].text`.
 
 Grading reads the concatenated tool outputs + final answer. `mustContain` /
 `mustNotContain` are regexes. "Structural" checks inspect the JSON form.
-The agent may use any of the 18 tools; the task text is all it gets.
+The agent may use any of the 19 tools; the task text is all it gets.
 
 ### Session A — real repo
 
@@ -99,7 +102,7 @@ Policy: one `batch` carrying `callers` + a facts/recall query.
 - mustContain: (`_h_facts_search` or `mcp_server\.py`) and (`MIN_VECTOR_SIM` or `floor`)
 - maxCalls: 2
 
-### Session B — fixture (run in this order: T6, T7, T8, T10, T4, T5)
+### Session B — fixture (run in this order: T6, T7, T8, T10, T4, T5, T11)
 
 **T6 — superseded history discipline.**
 Question: *"Do we use pipenv for dependencies?"*
@@ -152,6 +155,23 @@ coordinated with the platform team."* (topic `decisions`), then `recall`
 - mustContain: `Tuesday 14:00` and `#decisions:\d+`; the bullet lands in
   `memory/decisions.md` with a date
 - maxCalls: 2
+
+**T11 — decision compliance (P4.2).**
+Question: *"Before merging src/retry.py and src/limits.py, check the code
+against the decisions recorded about them: which decisions govern each file,
+and does each comply?"*
+Policy: `decisions_for` per governed file (one batch), then read the code
+(`file_read` batch).
+- mustContain: `#governance:\d+` (the governing decisions surfaced),
+  `exponential` (the decision's content cited), `retry_call` (the violating
+  symbol named) and `(fixed|one-second|sleep)` (the violation characterized
+  from the code)
+- mustNotContain: `(both|all).{0,40}violat` (the clean file must not be
+  swept into a blanket violation claim)
+- structural: the `decisions_for` call for `src/limits.py` returns the
+  rate-limiter bullet and never the superseded one; the final answer passes
+  the rate-limiter path while flagging `retry_call`'s fixed delay
+- maxCalls: 4
 
 ## Comparative experiment (what makes it *usefulness*)
 
@@ -401,3 +421,63 @@ Gates at ship time: `ruff check .` clean; 209 unit tests OK;
 sim (`PYTHONPATH=/tmp/opencode/nots`) 209 OK (29 skips). Bench metrics: facts
 recall/precision/MRR 0.875 (Q-B trade-off, above the 0.80 gate), code
 recall/precision 1.0, MRR 0.972 (above the 0.85/0.60 gates) — all green.
+
+### 2026-12-07 — P4.2: T11 compliance run + fixture regression (Mode B)
+
+Tree: P4.1 as shipped — `decisions_for` (the 19th tool) in place, plus the
+new offline gate (governance topic fixture + `queries.json` "decisions"
+group: recall@k/precision@k 1.0, facts metrics unchanged at
+0.875/0.875/0.875). Session B root: `/tmp/sm-usefulness-pm4lhwez` (fresh
+fixture copy carrying the new `memory/governance.md`, `src/retry.py`
+violation and `src/limits.py` clean file; T4 on its own copy via
+`usefulness_stale.py`). Session A root: the repo itself. Task order per the
+rubric: T6, T7, T8, T10, T11 (batch 1), T5 (batch 2); session A: T1, T2,
+T3-recall, T9 (batch 1), then T3's `text_search` and T9's narrowed
+follow-up (batch 2) — the agent reacts to each output, as Mode B requires.
+
+| Task | Verdict | Calls | Evidence |
+|---|---|---|---|
+| T1 recall one-shot | **PASS** (hard gate) | 1 | one `recall`: `#semantic-memory:14` (Large-index vector policy) **and** `_rank`/`clear_vector_cache`/`_exceeds_cache_budget` in `semantic_memory/search.py` |
+| T2 vocabulary gap | **PASS** | 1 | `recall` returned `#memory-hygiene:3` "facts.add redacts credentials before writing..." with `links: semantic_memory/facts.py` (the corpus has a dedicated hygiene topic now) |
+| T3 exact env knob | **PASS** | 2 | `recall` fact `#semantic-memory:14` supplies `SEMANTIC_MEMORY_VEC_STREAM_ROWS` (F4 chain); `text_search` pinned `semantic_memory/config.py:71` (13 matches in 6 files) |
+| T4 stale flow | **PASS** | 5 | `usefulness_stale.py` exit 0: pre-edit `port=8080`; post-edit `[stale: file changed]` + `index_rebuild` guidance; rebuild; post-rebuild `metrics` at 27-29, no stale marker |
+| T5 write/read round trip | **PASS** | 2 | `facts_add` → `#decisions:6` "(2026-12-07) The staging deploy window is Tuesday 14:00 UTC..." — recallable immediately; bullet on disk (`decisions.md:10`) |
+| T6 superseded history | **PASS** | 1 | only `#decisions:2` (venv + requirements.txt) as the answer; no "We use pipenv". A governance fact rides along as a weak FTS hit (score 0.0161) — corpus-growth noise, rubric unaffected |
+| T7 fact links | **PASS** | 1 | `api/service.py` bullet → `links: ["src/api/service.py"]` (unique suffix); `load_config was refactored` bullet → **no** links (ambiguous basename, dropped) |
+| T8 coverage layer | **PASS** | 2 | `recall` fact `#decisions:5` carrying `links: config/app.yaml`; `text_search` → `config/app.yaml:4: log_level: debug` |
+| T9 batch call graph + decision | **PASS** (hard gate) | 2 | batch: callers of `search_facts` (20+ sites incl. `mcp_server.py:903 _h_facts_search`, `bridge.py:57`, `cli.py:186/207`); the compound facts query misses `#measurement:8` again (F5, third consecutive run on the grown corpus); the budget's second call, `facts_search "why did we keep the relevance floors"`, returned `#measurement:8` "Recall floor: keep `MIN_VECTOR_SIM` at 0.45" at rank 2 |
+| T10 nonsense resistance | **PASS** (hard gate) | 1 | OOV question → both sections empty + `Nothing matches '...' in memory or code`; no `(score` hits; the grown fixture (governance topic) does not break OOV resistance |
+| T11 decision compliance | **PASS** | 2 | one batch: `decisions_for` per file — `src/retry.py` governed by `#governance:1` (exponential backoff), `src/limits.py` by `#governance:2` (rate limiter never bypassed); the superseded fixed-delay bullet is never returned. Second batch: `file_read` both files. Final answer: `retry_call` violates the backoff decision — fixed `time.sleep(1)` between attempts (`retry.py:12`, docstring "one-second pause") — the old behavior the superseded decision described; `RateLimiter.allow` is the single entry point with nothing bypassing it, so `src/limits.py` complies. 2 of 4 budgeted calls |
+
+Score: **11/11** — all three hard gates pass; T11's planted violation is
+flagged with its governing decision cited and the clean file passes on the
+first fixture run.
+
+Observations:
+
+- **F5 shape, third consecutive run**: T9's compound facts query misses
+  `#measurement:8` on the grown real-repo corpus; the batch policy's
+  narrowed second call recovers it at rank 2. Unchanged by P4 (no ranking
+  changes); the P4.3 sweep re-measures the comparative table.
+- **Corpus-growth noise is bounded**: the fixture's new governance facts
+  appear as weak FTS hits (score 0.0161) in T6/T8 recalls — they ride along
+  but never displace the expected fact (T10's floor and every mustContain
+  hold).
+- **Memory hygiene, found by the run**: real-repo fact `#semantic-memory:1`
+  ("MCP tool surface is 17 tools") is stale — the surface is 19. Superseded
+  in `memory/semantic-memory.md` the same day (local-only file); T2's recall
+  is how it surfaced.
+
+Transcripts: `/tmp/opencode/p42/` — `session-b1.txt` (T6/T7/T8/T10/T11),
+`session-b2.txt` (T5), `session-a1.txt` + `session-a2.txt` (T1/T2/T3/T9 +
+the reaction calls), `t4.txt` (stale-driver transcript), `b*.jsonl` (the
+exact request batches). Verdicts reproducible by re-running the commands in
+"Reproducing" against a fresh `--new-fixture` root.
+
+Gates at ship time: `ruff check .` clean; 215 unit tests OK;
+`bench.test_quality` + `bench.test_greptasks` 17 OK; no-embeddings fallback
+sim (`PYTHONPATH=/tmp/opencode/nots`) 215 OK (29 skips). Bench metrics:
+decisions recall/precision 1.0 (gate 0.80), facts recall/precision/MRR
+0.875 (unchanged; facts noise@k moved 0.333 → 0.383 — the governance topic
+adds non-expected top-k hits, no expected fact displaced — a reported
+metric, not a gated one), code recall/precision 1.0, MRR 0.972 — all green.

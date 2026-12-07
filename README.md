@@ -87,8 +87,9 @@ The honest comparison:
 | semantic-memory | yes (`memory/*.md`) | yes (`callers`/`refs`) | yes (`index_stats` + recall) | exact vector scan, bounded streaming over the cache budget |
 
 On the offline fixture (`python -m pytest bench/test_quality.py`) the measured gates
-are code recall@5 **1.00**, MRR **0.97**, facts precision@5 **0.94**, nonsense
-queries **0** injected facts and warm recall p95 **~7 ms**. Those numbers describe a
+are code recall@5 **1.00**, MRR **0.97**, facts precision@5 **0.875**,
+`decisions_for` recall/precision@5 **1.00**, nonsense queries **0** injected
+facts and warm recall p95 **~7 ms**. Those numbers describe a
 17-symbol fixture, not a production monorepo: vector search is an exact NumPy
 scan (streamed in bounded chunks over the cache budget), and non-Python parsing
 is grammar-based only with the optional `treesitter` extra.
