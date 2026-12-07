@@ -29,7 +29,7 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
   - `search.py` — hybrid: SQLite FTS5 over tokens (including camelCase splitting) +
     MiniLM vectors, merged by rank; the vector branch runs only when exact tokens
     cannot fill the answer, and `fast` mode skips it entirely;
-  - `mcp_server.py` — MCP server on stdio, 17 tools, no external dependencies;
+  - `mcp_server.py` — MCP server on stdio, 18 tools, no external dependencies;
   - `bridge.py` — NDJSON bridge for the plugin (`recall` / `add` / `reindex` / `lint` / `stats`);
   - `cli.py` — the same functionality from the command line;
   - `gc.py` — removes orphaned per-root index databases from the cache.
