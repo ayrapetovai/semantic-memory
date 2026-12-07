@@ -1,4 +1,218 @@
-# Semantic-memory MCP — findings fix plan (P3)
+# Semantic-memory MCP — plan
+
+## P4 — decision verification (planned 2026-12-07)
+
+### Purpose and provenance
+
+The project goal, restated 2026-12-07: provide a search mechanism for LLMs
+that helps (1) refactor code, (2) validate code sanity against the recorded
+behavioral decisions, and (3) improve code review. P4 is the decision-
+verification track, chosen first because the decision stream (`memory/*.md`)
+is the project's differentiating asset: grep and symbol-index tools have no
+equivalent of "what did this project decide, and does the code still honor
+it?".
+
+Planning decisions locked in the 2026-12-07 discussion:
+
+- P4 covers P4.1 + P4.2 + P4.3 in one phase.
+- `decisions_for` ships as a new tool (the 19th), not a `facts_search`
+  parameter — "what governs this file?" is a distinct question an LLM should
+  be able to ask directly.
+- `review_brief` defaults to a dedicated tool (the 20th; precedent: `recall`
+  shipped precisely as a composition tool). The zero-new-tool alternative —
+  a documented `batch` recipe — is open for veto before implementation
+  starts.
+- Deferred by decision, not oversight: drift alerts on edit (plugin-protocol
+  churn), invariant tagging (bullet-convention change), CLI `review --diff`
+  (diff parsing), FTS stemming, F5 per-subquestion coverage.
+
+P3 is complete (10/10 usefulness re-run; final verification `d6b8653`). Its
+full plan, findings table and execution notes are preserved below this plan —
+they are the permanent record of the P3 design decisions, including the
+rejected collision rule.
+
+### Carried over from P3
+
+- **F5 stays a `candidate`** (findings table below): one-shot recall no
+  longer returns both halves of a compound "who X and why Y" question after
+  corpus growth; the task's second call recovers it. Future direction:
+  per-subquestion coverage. Not P4 scope — P4.2's T11 is deliberately a
+  single-decision task.
+- Gates and constraints (unchanged): `.venv/bin/python` for everything;
+  `ruff check .` is the gate; unittest discover + `bench.test_quality` +
+  `bench.test_greptasks` + the no-embeddings fallback sim; bounded output;
+  no legacy shims; commit artifacts locally, do not push unless asked;
+  `memory/` is gitignored — decision-stream entries go there locally only.
+- Baselines at P4 start: 209 unit tests OK; bench facts 0.875/0.875/0.875
+  (gate 0.80), code 1.0/1.0/0.972 (gates 0.85/0.60); fallback sim 29 skips;
+  README lists 18 tools.
+
+### P4.1 — `decisions_for` (the 19th tool)
+
+#### Problem
+
+Fact links are one-way and query-time: `search.fact_links` resolves the path
+tokens of a fact into files/symbols, so "which decisions speak about X" is
+only answerable by searching the fact text semantically (`recall` /
+`facts_search`). There is no first-class inversion — "which decisions govern
+this file or symbol?" — which is the core query of behavioral sanity checking
+and code review. The pieces exist: `fact_links` / `_file_link` / `_fs_link`
+resolve tokens under P3.2 semantics, the parser excludes superseded/archived
+bullets, and `sym` maps a symbol to its owning file.
+
+#### Change
+
+- **`semantic_memory/search.py`**: new `decisions_for(con, path=None,
+  symbol=None, k=...)`. Iterate active facts; for each, resolve its links with
+  the existing `_file_link`/`_fs_link` machinery (P3.2 semantics: exact path,
+  unique suffix, case-insensitive quals, ambiguous or unresolvable → no
+  link). A fact governs a file when a resolved link equals the file, or the
+  fact names the file path / the symbol's qual as a token (case-insensitive,
+  reusing the dotted-qual matching). Symbol route: resolve the symbol to its
+  owning file via `sym`, then apply the same matching.
+- **Query-time, no schema bump** (the P3.2 precedent): no stored link table.
+  Cost is O(active facts) per call — trivial at the current corpus size
+  (~80 facts); revisit persistence only if a later phase (drift alerts) needs
+  it hot.
+- **`semantic_memory/mcp_server.py`**: `decisions_for` handler following the
+  read-tool conventions (`format: "json"` accepted), with a boundary-stating
+  description (P1.2 culture): decisions governing a file or symbol — not
+  general fact search; superseded/archived bullets are excluded; a file with
+  no governing decision is a real answer, reported as miss guidance (the P3.1
+  principle: an empty result is a signal, not a failure).
+- **Owed with the step**: README module map + tools list (18 → 19, add the
+  name), CHANGELOG, the schema test that pins tool descriptions, any
+  tool-count pin.
+
+#### Considered and rejected
+
+- **Stored `fact_file` table at rebuild time.** Hotter lookup, but it changes
+  schema and rebuild semantics, and links would go stale when files move —
+  P3.2 deliberately kept resolution query-time for that reason. Revisit if
+  drift alerts need it.
+- **A `forFile` parameter on `facts_search`.** No new tool, but it overloads
+  a semantic-search tool with an exact-linkage query and buries the boundary;
+  the tool shape was settled in the 2026-12-07 discussion.
+
+#### Acceptance criteria
+
+- A fixture bullet linking a code file returns for that file via
+  `decisions_for(path=...)` — text and JSON views; a non-code path
+  (`config/app.yaml`-style, P3.2 `_fs_link`) governs the same way.
+- Superseded and archived bullets are never returned.
+- Ambiguous or missing tokens govern nothing (P3.2 semantics preserved);
+  existing code links are unchanged.
+- `decisions_for(symbol=...)` returns the facts for the symbol's file plus
+  facts naming its qual (case-insensitive).
+- A file with no governing decision returns the miss guidance, not silence.
+- Unit tests pin every bullet above; the schema/tool-count tests are updated.
+
+### P4.2 — compliance validation (offline gate + Mode B T11)
+
+#### Problem
+
+A tool without proof of use is the P3 anti-pattern: every feature ships with
+a gate (greptasks for search, usefulness Mode B for agent workflows).
+"Validate code sanity against behavioral decisions" needs both layers: a
+deterministic retrieval gate for `decisions_for`, and an in-session task
+proving an LLM can actually run a compliance check with it.
+
+#### Change
+
+- **Offline gate**: a `decisions_for` group in the facts bench
+  (`bench/test_quality.py`) — fixture-driven "which decisions govern file X?"
+  queries with known governing facts; recall@k / precision@k thresholds
+  alongside the existing facts metrics (gate floor stays 0.80).
+- **Mode B T11**: a new scenario in `bench/usefulness.md` — fixture decisions
+  (e.g. "the rate limiter must never be bypassed", "retries use exponential
+  backoff") against fixture code with a planted violation. Rubric: the
+  session surfaces the governing decision via `decisions_for` and correctly
+  flags the violation; clean code passes. Run on a fresh fixture root
+  (`bench/usefulness_session.py --new-fixture`; never reuse the stale T10
+  roots), T4 stays driven by `bench/usefulness_stale.py`, run-log entry owed
+  in `bench/usefulness.md`.
+- **Open item (decide at implementation start)**: extend
+  `bench/fixtures/usefulness_root/` with a new topic file (default — one
+  scenario document, T1–T11) or ship a standalone fixture.
+
+#### Acceptance criteria
+
+- The offline gate is green at its threshold with the existing facts metrics
+  unchanged.
+- T11 PASSes on a fresh fixture run: the planted violation is flagged with
+  its governing decision cited; clean code passes; T1–T10 keep their evidence.
+
+### P4.3 — `review_brief` (the 20th tool)
+
+#### Problem
+
+A reviewer needs per file: what changed, who calls it, which decisions govern
+it, whether the index is fresh — today that is five calls (`symbol`,
+`callers`, `decisions_for`, `index_stats`, `file_outline`) composed by hand.
+The composition is exactly what this project automates elsewhere (`recall`
+fuses facts + code; `batch` fuses calls).
+
+#### Change
+
+- `review_brief(paths=[...])`: per file — touched symbols with signatures
+  (`sym.sig`), callers split tests vs source (call graph + the existing
+  `--scope` logic), governing decisions (P4.1), freshness warnings
+  (`freshness.py`). Bounded compact output; JSON view.
+- Dedicated tool by default (the locked decision); the batch-recipe
+  alternative is recorded, with user veto possible before implementation
+  starts.
+- **Out of scope (P5)**: diff parsing and CLI `review --diff` — the caller
+  passes the touched files it got from git itself.
+
+#### Acceptance criteria
+
+- Reviewing two fixture files returns symbols + signatures, callers with the
+  tests/source split, governing decisions, and freshness state — text and
+  JSON.
+- Output stays bounded for a large path list (cap decided at implementation;
+  stated in the tool description).
+- README/CHANGELOG/schema tests updated (tool count 20).
+
+### Implementation order
+
+1. **P4.1** — `decisions_for` (search + handler + README/CHANGELOG/schema
+   owed) + tests → gates.
+2. **P4.2** — offline gate + T11 fixture and rubric + Mode B run + run-log
+   entry → gates.
+3. **P4.3** — `review_brief` + tests + owed docs → gates → final verification
+   sweep (full gates + usefulness re-run including T11) + memory facts +
+   local commit.
+
+### Non-goals (deferred by decision)
+
+- Drift alerts on edit (plugin injects "your edit touched governed code") —
+  plugin-protocol churn (`index.ts`/`bridges.mjs` + `tests/plugin/`); its own
+  phase after P4 proves `decisions_for`.
+- Invariant tagging ("must never" vs. soft preferences) — bullet-convention
+  change; own discussion once the compliance rubric shows what it needs.
+- CLI `review --diff` and diff parsing.
+- FTS stemming and F5 per-subquestion coverage (infrastructure phases; F5
+  stays a candidate).
+- No schema bump in P4.1 (query-time link resolution).
+
+### Gates and verification
+
+```bash
+.venv/bin/ruff check .
+.venv/bin/python -m unittest discover -s tests -p "test_*.py"
+.venv/bin/python -m unittest bench.test_quality bench.test_greptasks
+# no-embeddings fallback sim (per bench/usefulness.md repro steps)
+.venv/bin/python bench/usefulness_stale.py          # T4 driver, must print PASS
+```
+
+Then the usefulness bench re-run per `bench/usefulness.md` "Reproducing":
+T11 must PASS (the new hard task), T10's flip must hold, T1/T9 hard gates
+must keep passing. The run-log entry records verdicts, call counts and
+transcript diffs against the 2026-12-06 baseline.
+
+---
+
+# P3 — findings fix plan (complete, shipped 2026-12-06)
 
 ## Purpose and provenance
 
