@@ -114,12 +114,15 @@ without `treesitter`, non-Python files fall back to heuristic parsing.
 
 ## Uninstall
 
+`uninstall.py` is the uninstaller (pure stdlib, Windows and Linux/macOS,
+any Python 3.8+).
+
 ```bash
-./uninstall.sh                  # the plan, nothing changes
-./uninstall.sh --apply          # config entries, plugin copies, pip uninstall, all cached index DBs
-./uninstall.sh --apply --global # also ~/.config/opencode/opencode.jsonc, which affects every project
-./uninstall.sh --apply --purge  # also .venv/, .models/ and memory/
-./uninstall.sh --apply --config other/opencode.jsonc --keep-plugin --no-kill
+python uninstall.py                  # the plan, nothing changes
+python uninstall.py --apply          # config entries, plugin copies, pip uninstall, all cached index DBs
+python uninstall.py --apply --global # also ~/.config/opencode/opencode.jsonc, which affects every project
+python uninstall.py --apply --purge  # also .venv/, .models/ and memory/
+python uninstall.py --apply --config other/opencode.jsonc --keep-plugin --no-kill
 ```
 
 Dry run by default; every edited config file is copied to `<file>.uninstall-backup` first, so the edit
@@ -131,9 +134,10 @@ config entries is what keeps the service off. `memory/` is deleted only with `--
 from past sessions and cannot be recovered afterwards. `--apply` removes the whole
 `$XDG_CACHE_HOME/semantic-memory/` cache unless `--keep-indexes`.
 
-Windows has no bash: stop the processes, drop the `mcp.servers` `semantic-memory` block from the
-config, delete `.opencode/plugins/semantic-memory`, then
-`.venv\Scripts\python.exe -m pip uninstall semantic-memory`.
+On Windows run it with the venv python: `.venv\Scripts\python.exe uninstall.py`. Process lookup
+uses `ps` on Linux/macOS and the native API on Windows (Toolhelp32 snapshot plus the command line
+read from each process's PEB via `ctypes` — no PowerShell, no external dependencies); the memory
+backup is a Python `tarfile` archive, so no `tar` or bash is needed anywhere.
 
 To remove only the automatic-memory plugin when it is attached globally, drop the whole `plugins`
 entry from `~/.config/opencode/opencode.jsonc` and delete the entire

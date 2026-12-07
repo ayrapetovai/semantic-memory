@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **`uninstall.py` — the cross-platform uninstaller**: a pure-stdlib Python
+  port of the old `uninstall.sh` with the same flags and the same
+  dry-run-by-default plan, so Windows no longer needs the manual steps the
+  README used to list. Process lookup uses `ps` on Linux/macOS and the native
+  API on Windows (Toolhelp32 snapshot plus each process's command line read
+  from its PEB via `ctypes` — no PowerShell, no external dependencies); the
+  memory backup is a Python `tarfile` archive instead of the `tar` shell-out;
+  the JSONC config surgery is the same code the sh script embedded as a
+  heredoc, now importable. Covered by `tests/test_uninstall.py` (config
+  removal with backup and balance guard, server/bridge process matching
+  including an end-to-end detect-and-kill on Windows, flag precedence).
+  `uninstall.sh` is removed — `uninstall.py` is the only uninstaller.
 - **`review_brief` — the reviewer's checklist in one call (P4.3, 20th
   tool)**: pass the files you touched (from git; diff parsing stays out of
   scope) and each file comes back with the symbols it defines and their
