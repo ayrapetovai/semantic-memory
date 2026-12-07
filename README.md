@@ -120,13 +120,14 @@ any Python 3.8+).
 ```bash
 python uninstall.py                  # the plan, nothing changes
 python uninstall.py --apply          # config entries, plugin copies, pip uninstall, all cached index DBs
-python uninstall.py --apply --global # also ~/.config/opencode/opencode.jsonc, which affects every project
+python uninstall.py --apply --global # also ~/.config/opencode/opencode.json(c), which affects every project
 python uninstall.py --apply --purge  # also .venv/, .models/ and memory/
 python uninstall.py --apply --config other/opencode.jsonc --keep-plugin --no-kill
 ```
 
 Dry run by default; every edited config file is copied to `<file>.uninstall-backup` first, so the edit
-is reversible. Keep one component with `--keep-config`, `--keep-plugin`, `--keep-python`,
+is reversible. Both the `opencode.json` and `opencode.jsonc` names are recognized at each target
+location. Keep one component with `--keep-config`, `--keep-plugin`, `--keep-python`,
 `--keep-indexes`, `--keep-models` or `--keep-memory`. `--no-kill` stops only the MCP server and the
 bridge processes — the plugin restarts a killed bridge three times before giving up, so removing the
 config entries is what keeps the service off. `memory/` is deleted only with `--remove-memory` or
@@ -137,7 +138,10 @@ from past sessions and cannot be recovered afterwards. `--apply` removes the who
 On Windows run it with the venv python: `.venv\Scripts\python.exe uninstall.py`. Process lookup
 uses `ps` on Linux/macOS and the native API on Windows (Toolhelp32 snapshot plus the command line
 read from each process's PEB via `ctypes` — no PowerShell, no external dependencies); the memory
-backup is a Python `tarfile` archive, so no `tar` or bash is needed anywhere.
+backup is a Python `tarfile` archive, so no `tar` or bash is needed anywhere. One Windows caveat:
+`--purge` run from inside the venv skips deleting `.venv/`, because Windows locks the running
+interpreter and a half-deleted tree would be left behind — rerun with the system Python to remove
+the venv as well.
 
 To remove only the automatic-memory plugin when it is attached globally, drop the whole `plugins`
 entry from `~/.config/opencode/opencode.jsonc` and delete the entire

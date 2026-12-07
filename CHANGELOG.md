@@ -10,9 +10,17 @@
   from its PEB via `ctypes` — no PowerShell, no external dependencies); the
   memory backup is a Python `tarfile` archive instead of the `tar` shell-out;
   the JSONC config surgery is the same code the sh script embedded as a
-  heredoc, now importable. Covered by `tests/test_uninstall.py` (config
+  heredoc, now importable. Hardened after review: a config that is not valid
+  UTF-8 is skipped with a note instead of crashing the run; quoted Windows
+  paths match the server pattern; only a top-level `plugins` array is edited
+  and only an exact package reference counts (no substring false positives, no
+  nested or commented-out arrays); a locally modified tracked plugin copy is
+  removed with `git rm -f`; on Windows `--purge` refuses to delete the venv the
+  uninstaller runs from; both `opencode.json` and `opencode.jsonc` are
+  recognized at each target. Covered by `tests/test_uninstall.py` (config
   removal with backup and balance guard, server/bridge process matching
-  including an end-to-end detect-and-kill on Windows, flag precedence).
+  including an end-to-end detect-and-kill on Windows, flag precedence,
+  plugin-copy removal, config-target selection, robustness guards).
   `uninstall.sh` is removed — `uninstall.py` is the only uninstaller.
 - **`review_brief` — the reviewer's checklist in one call (P4.3, 20th
   tool)**: pass the files you touched (from git; diff parsing stays out of

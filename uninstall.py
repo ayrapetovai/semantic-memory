@@ -8,10 +8,11 @@ runs on Windows and Linux/macOS with any Python 3.8+.
   python uninstall.py                    show the plan, change nothing
   python uninstall.py --apply            config entries, plugin copies, pip uninstall, cached index DBs
   python uninstall.py --apply --purge    also .venv/, .models/, and memory/
-  python uninstall.py --apply --global   also edit ~/.config/opencode/opencode.jsonc
+  python uninstall.py --apply --global   also edit ~/.config/opencode/opencode.json(c)
   python uninstall.py --apply --config other/opencode.jsonc --keep-plugin --no-kill
 
-Config targets default to this project's .opencode/opencode.jsonc plus any --config paths.
+Config targets default to this project's .opencode/opencode.json(c) plus any --config
+paths; both the .json and .jsonc names OpenCode accepts are recognized.
 The global config is only touched with --global, since it affects every project.
 memory/ and .models/ are never removed without --purge or --remove-memory: memory/*.md
 holds the facts distilled from past sessions, and deleting it cannot be undone.
@@ -39,6 +40,13 @@ GLOBAL_CONFIG = os.path.join(HOME, ".config", "opencode", "opencode.jsonc")
 REPO_CONFIG = os.path.join(ROOT, ".opencode", "opencode.jsonc")
 PLUGIN_REL = os.path.join(".opencode", "plugins", NAME)
 
+
+def config_variants(path):
+    """The config file names OpenCode accepts at one location: the given
+    opencode.jsonc plus its opencode.json twin. Only the ones that exist are
+    touched, so a project using either name is cleaned."""
+    return [path, os.path.splitext(path)[0] + ".json"]
+
 IS_WIN = os.name == "nt"
 VENV_PY = os.path.join(ROOT, ".venv", "Scripts", "python.exe") if IS_WIN else \
     os.path.join(ROOT, ".venv", "bin", "python")
@@ -49,6 +57,12 @@ def pick_python():
     if os.path.isfile(VENV_PY):
         return VENV_PY
     return sys.executable or "python3"
+
+
+def running_inside(venv_dir):
+    """True when the current interpreter's executable lives inside venv_dir."""
+    exe = os.path.abspath(sys.executable or "")
+    return bool(exe) and exe.startswith(os.path.abspath(venv_dir) + os.sep)
 
 
 # ---------------------------------------------------------------- plan/apply runner
@@ -79,7 +93,10 @@ def _is_server_cmd(cmd):
         return False
     if " -c " in cmd:
         return False
-    if cmd.endswith("run_mcp.py") or "run_mcp.py " in cmd:
+    # Unquoted and quoted forms: Windows quotes paths with spaces, so the
+    # script name can end the line, be followed by arguments, or sit in quotes.
+    if (cmd.endswith("run_mcp.py") or "run_mcp.py " in cmd
+            or cmd.endswith('run_mcp.py"') or 'run_mcp.py" ' in cmd):
         return True
     if " -m semantic_memory.bridge" in cmd:
         return True
@@ -275,8 +292,10 @@ def remove_plugin_copy(plan, copy):
     repo_copy = os.path.abspath(copy) == os.path.abspath(
         os.path.join(ROOT, PLUGIN_REL))
     if repo_copy and git_tracked(PLUGIN_REL):
+        # -f: the copy goes away either way, and without it a locally modified
+        # file would make git rm refuse and leave the tree half-removed.
         plan.run("git rm %s" % copy,
-                 lambda: subprocess.run(["git", "-C", ROOT, "rm", "-r", "--quiet",
+                 lambda: subprocess.run(["git", "-C", ROOT, "rm", "-r", "--quiet", "-f",
                                          os.path.join(*PLUGIN_REL.split(os.sep))],
                                         check=False))
     else:
@@ -340,6 +359,65 @@ def strip_comments(text):
     for start, end in reversed(comment_ranges(text)):
         text = text[:start] + text[end:]
     return text
+
+
+def blank_comments(text):
+    """Same-length copy of text with comment spans replaced by spaces, so the
+    depth scan below never sees brackets that live inside a comment."""
+    out = list(text)
+    for start, end in comment_ranges(text):
+        for j in range(start, end):
+            out[j] = " "
+    return "".join(out)
+
+
+def depth_at(text):
+    """Brace depth around each offset of comment-blanked text: a top-level key
+    of the root object sits at depth 1, anything nested deeper sits above it."""
+    lvl = [0] * len(text)
+    depth = 0
+    in_str = escaped = False
+    for i, c in enumerate(text):
+        lvl[i] = depth
+        if in_str:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == '"':
+                in_str = False
+            continue
+        if c == '"':
+            in_str = True
+        elif c in "{[":
+            depth += 1
+        elif c in "}]":
+            depth -= 1
+    return lvl
+
+
+def plugin_ref(value):
+    """True when a package string names this plugin: the bare name or a path
+    whose last segment is it. "my-semantic-memory-tool" is a different package
+    and must not match."""
+    name = value.replace("\\", "/").rstrip("/")
+    return name == bare or name.endswith("/" + bare)
+
+
+def element_references(elem):
+    """True when a plugins array element references this plugin: a bare string,
+    or an object whose "package" value does. Option values never count, so a
+    plugin that merely mentions the name in its options is left alone."""
+    text = elem.lstrip()
+    if text.startswith('"'):
+        end = quoted_end(text, 0)
+        return end is not None and plugin_ref(text[1:end - 1])
+    for m in re.finditer(r'"package"\s*:\s*"', elem):
+        k = m.end() - 1
+        end = quoted_end(elem, k)
+        if end is not None and plugin_ref(elem[k + 1:end - 1]):
+            return True
+    return False
 
 
 def find_key(text):
@@ -463,13 +541,16 @@ def remove_span(text, start, end):
 
 
 def strip_plugins(text):
-    """Drop plugin array elements referencing the plugin by package path or name."""
+    """Drop plugin array elements referencing the plugin, top level only: a
+    nested "plugins" array (a comment, a string, or another object's key) is
+    never touched, and only exact name/path references count."""
     out = text
     while True:
         spans = comment_ranges(out)
+        lvl = depth_at(blank_comments(out))
         found = None
         for m in plugins_re.finditer(out):
-            if not in_comment(spans, m.start()):
+            if not in_comment(spans, m.start()) and lvl[m.start()] == 1:
                 found = m
                 break
         if found is None:
@@ -481,7 +562,8 @@ def strip_plugins(text):
         elements = array_elements(out, open_idx, close_idx)
         if elements is None:
             return out
-        targets = [span for span in elements if bare in out[span[0]:span[1]]]
+        targets = [span for span in elements
+                   if element_references(out[span[0]:span[1]])]
         if not targets:
             return out
         before = out
@@ -548,13 +630,26 @@ def balanced(text):
     return depth == 0 and not in_str
 
 
+def read_utf8(path):
+    """File contents, or None when the file cannot be read as UTF-8 (a legacy
+    code page on Windows) or has gone away. Callers skip such files by hand
+    rather than crash the whole uninstall halfway through."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def edit_config(path, apply):
     """Remove the semantic-memory entries from one config file; print the diff."""
     if not os.path.isfile(path):
         print("  skip %s: no such file" % path)
         return
-    with open(path, encoding="utf-8") as fh:
-        text = fh.read()
+    text = read_utf8(path)
+    if text is None:
+        print("  skip %s: not readable as UTF-8; edit it by hand" % path)
+        return
     if bare not in text:
         print("  skip %s: no %s entry" % (path, bare))
         return
@@ -624,7 +719,7 @@ def build_parser():
     ap.add_argument("--keep-indexes", action="store_true")
     ap.add_argument("--keep-models", action="store_true")
     ap.add_argument("--global", dest="global_config", action="store_true",
-                    help="also edit ~/.config/opencode/opencode.jsonc")
+                    help="also edit ~/.config/opencode/opencode.json(c)")
     ap.add_argument("--no-kill", action="store_true",
                     help="leave the MCP server and bridge processes running")
     ap.add_argument("--no-backup", action="store_true",
@@ -632,6 +727,13 @@ def build_parser():
     ap.add_argument("--config", action="append", default=[], metavar="PATH",
                     help="extra opencode config file to clean (repeatable)")
     return ap
+
+
+def backup_memory(memory_dir, dest):
+    """Archive memory_dir into the gzip tarball at dest: the safety net before
+    memory/ is deleted, pure stdlib so no external tar is needed."""
+    with tarfile.open(dest, "w:gz") as tar:
+        tar.add(memory_dir, arcname="memory")
 
 
 def main(argv=None):
@@ -665,15 +767,19 @@ def main(argv=None):
     else:
         configs = []
         if args.global_config:
-            if os.path.isfile(GLOBAL_CONFIG):
-                configs.append(GLOBAL_CONFIG)
-        elif os.path.isfile(GLOBAL_CONFIG):
-            with open(GLOBAL_CONFIG, encoding="utf-8") as fh:
-                if bare in fh.read():
+            for path in config_variants(GLOBAL_CONFIG):
+                if os.path.isfile(path):
+                    configs.append(path)
+        else:
+            for path in config_variants(GLOBAL_CONFIG):
+                note_text = read_utf8(path)
+                if note_text is not None and bare in note_text:
                     print("  note the global config lists %s too; "
                           "add --global to remove it" % NAME)
-        if os.path.isfile(REPO_CONFIG):
-            configs.append(REPO_CONFIG)
+                    break  # both names may exist; one note is enough
+        for path in config_variants(REPO_CONFIG):
+            if os.path.isfile(path):
+                configs.append(path)
         configs.extend(args.config)
         if not configs:
             print("  skip no config files to inspect")
@@ -723,17 +829,22 @@ def main(argv=None):
                             % time.strftime("%Y%m%d-%H%M%S"))
 
         def backup_and_delete():
-            with tarfile.open(dest, "w:gz") as tar:
-                tar.add(memory_dir, arcname="memory")
+            backup_memory(memory_dir, dest)
             shutil.rmtree(memory_dir, ignore_errors=True)
             print("    saved %s" % dest)
 
         plan.run("back up then delete %s" % memory_dir, backup_and_delete)
 
-    if purge and os.path.isdir(os.path.join(ROOT, ".venv")):
-        plan.run("delete the venv %s" % os.path.join(ROOT, ".venv"),
-                 lambda: shutil.rmtree(os.path.join(ROOT, ".venv"),
-                                       ignore_errors=True))
+    venv_dir = os.path.join(ROOT, ".venv")
+    if purge and os.path.isdir(venv_dir):
+        if IS_WIN and running_inside(venv_dir):
+            # Windows locks running executables: removing the venv this
+            # interpreter runs from would leave a partial tree behind.
+            print("  skip deleting %s: this interpreter runs from it; "
+                  "rerun with the system Python to remove the venv" % venv_dir)
+        else:
+            plan.run("delete the venv %s" % venv_dir,
+                     lambda: shutil.rmtree(venv_dir, ignore_errors=True))
 
     print()
     if apply:

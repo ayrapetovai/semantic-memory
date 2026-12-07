@@ -482,9 +482,10 @@ node --test tests/plugin
 - No MCP-surface/ranking change → a full usefulness re-run is **not required**
   (the drift alert is plugin-surface; the usefulness tasks are MCP-surface). The
   hard gates (`test_quality`/`test_greptasks`) + the plugin tests are the
-  relevant verification. Baselines to hold: ruff clean; 220+ unit OK (plus the
+  relevant verification. Baselines to hold: ruff clean; 240+ unit OK (plus the
   new `decisions_for` bridge test); bench facts 0.875/0.875/0.875, decisions 1.0/1.0 (mrr
-  0.833), code 1.0/1.0/0.972; fallback sim 29 skips; plugin tests green (today
+  0.833), code 1.0/1.0/0.972; fallback sim 30 skips (29 core + the Windows-only
+  uninstall test); plugin tests green (today
   17/18 — the pre-existing sweep failure step 0 repairs; see the gate-fix
   section).
 - Manual end-to-end (once): attach the plugin to a fixture root with a governed
