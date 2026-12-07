@@ -29,7 +29,7 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
   - `search.py` — hybrid: SQLite FTS5 over tokens (including camelCase splitting) +
     MiniLM vectors, merged by rank; the vector branch runs only when exact tokens
     cannot fill the answer, and `fast` mode skips it entirely;
-  - `mcp_server.py` — MCP server on stdio, 19 tools, no external dependencies;
+  - `mcp_server.py` — MCP server on stdio, 20 tools, no external dependencies;
   - `bridge.py` — NDJSON bridge for the plugin (`recall` / `add` / `reindex` / `lint` / `stats`);
   - `cli.py` — the same functionality from the command line;
   - `gc.py` — removes orphaned per-root index databases from the cache.
@@ -476,8 +476,8 @@ Get-Content tests/mcp_requests.jsonl | .venv\Scripts\python.exe -m semantic_memo
 cat tests/mcp_requests.jsonl | .venv/bin/python -m semantic_memory.mcp
 ```
 
-Tools (19): `code_search`, `text_search`, `batch`, `recall`, `decisions_for`,
-`symbol`, `callers`, `callees`, `references`, `file_outline`, `file_read`,
+Tools (20): `code_search`, `text_search`, `batch`, `recall`, `decisions_for`,
+`review_brief`, `symbol`, `callers`, `callees`, `references`, `file_outline`, `file_read`,
 `project_map`, `topics_list`, `facts_list`, `facts_search`, `facts_add`,
 `memory_lint`, `index_rebuild`, `index_stats`. Read tools
 also accept `format: "json"`, which returns the structured data the text is rendered
@@ -491,8 +491,9 @@ checkout before anything is indexed.
 Each description states its own boundary: `code_search` and `references` send
 exact literals, regexes and arbitrary text to `text_search`, `file_outline` and
 `project_map` cover indexed files only, `index_stats` is the freshness
-check to run before trusting symbol results, and `decisions_for` sends
-general fact search to `facts_search`.
+check to run before trusting symbol results, `decisions_for` sends
+general fact search to `facts_search`, and `review_brief` sends file
+contents to `file_read` and behavior search to `code_search`.
 **Index coverage.** The symbol index walks the project root and indexes source
 files by extension (python, javascript, typescript, go, rust, java, csharp,
 c/cpp, ruby, php), skipping `SKIP_DIRS` (`.git`, `node_modules`, `venv`,
@@ -604,18 +605,26 @@ ambiguous or dead tokens govern nothing, and superseded/archived bullets never
 govern. Resolution stays query-time, so links follow file moves; each hit
 carries `via` (`link`/`mention`) and `total` reports what `k` dropped. An
 ungoverned file is a real answer with miss guidance, not an error.
+`review_brief` is the reviewer's checklist in one call: pass the files you
+touched (from git — diff parsing is out of scope) and each file comes back
+with its symbols and signatures, their callers split tests vs source, the
+recorded decisions governing it (`decisions_for`'s path route), and index
+freshness with the `index_rebuild` step when stale. Bounded to 10 paths per
+call, with compact per-file sections.
 Practical split: `text_search` for exact identifiers, config strings and regexes in
 live files; grep outside the project root;
 `code_search` for "where/how does X work" without the code's vocabulary;
 `callers`/`callees`/`refs` for the graph; `recall` for memory and code in one
-call; `decisions_for` for what governs a file or symbol; `facts_search` for
+call; `decisions_for` for what governs a file or symbol; `review_brief` for
+the per-file review checklist; `facts_search` for
 memory alone, and `topics_list`/`facts_list` to read memory as it is written.
 
 ## Measurement and limits
 
 Offline gates: `python -m pytest bench/test_quality.py`. The fixtures and expected
 answers live in `bench/fixtures/` and `bench/queries.json`; the gate thresholds are
-code recall@5 ≥ 0.85 / MRR ≥ 0.6, facts precision@5 ≥ 0.80, zero facts for nonsense
+code recall@5 ≥ 0.85 / MRR ≥ 0.6, facts precision@5 ≥ 0.80,
+`decisions_for` recall/precision@5 ≥ 0.80, zero facts for nonsense
 queries, chat excluded and warm recall p95 < 200 ms. The grep-equivalent suite:
 `python bench/greptasks.py` reports `text_search` and ripgrep/GNU grep on the same
 10 tasks (exact string, regex, config keys, YAML/JSON/TOML, markdown, hidden

@@ -72,7 +72,7 @@ Each response is one JSON-RPC line; the answer text is `result.content[0].text`.
 
 Grading reads the concatenated tool outputs + final answer. `mustContain` /
 `mustNotContain` are regexes. "Structural" checks inspect the JSON form.
-The agent may use any of the 19 tools; the task text is all it gets.
+The agent may use any of the 20 tools; the task text is all it gets.
 
 ### Session A — real repo
 
@@ -481,3 +481,76 @@ decisions recall/precision 1.0 (gate 0.80), facts recall/precision/MRR
 0.875 (unchanged; facts noise@k moved 0.333 → 0.383 — the governance topic
 adds non-expected top-k hits, no expected fact displaced — a reported
 metric, not a gated one), code recall/precision 1.0, MRR 0.972 — all green.
+
+### 2026-12-07 — Final verification sweep (P4 complete, 20-tool surface)
+
+Tree: P4.3 as shipped — `review_brief` (the 20th tool) on top of P4.1
+(`decisions_for`) and P4.2 (offline gate + T11). Session B root:
+`/tmp/sm-usefulness-5rd12wwy` (fresh fixture copy; T4 on its own copy via
+`usefulness_stale.py`). Session A root: the repo itself. Task order per the
+rubric: T6, T7, T8-recall, T10, T11-decisions (batch 1); T8 `text_search`,
+T11 `file_read` batch and a `review_brief` observation (batch 2); T5
+(batch 3); session A: T1, T2, T3-recall, T9 batch, then T3's `text_search`.
+T10 ran before any "staging" write.
+
+| Task | Verdict | Calls | Evidence |
+|---|---|---|---|
+| T1 recall one-shot | **PASS** (hard gate) | 1 | one `recall`: `#semantic-memory:14` (Large-index vector policy) **and** `_rank`/`clear_vector_cache`/`_exceeds_cache_budget` in `semantic_memory/search.py` |
+| T2 vocabulary gap | **PASS** | 1 | `recall` returned `#memory-hygiene:3` "facts.add redacts credentials before writing..." with `links: semantic_memory/facts.py` |
+| T3 exact env knob | **PASS** | 2 | `recall` fact `#semantic-memory:14` supplies `SEMANTIC_MEMORY_VEC_STREAM_ROWS` (F4 chain); `text_search` pinned `semantic_memory/config.py:71` (14 matches in 6 files — one more than the P4.2 run: the run-log entries themselves now mention the key) |
+| T4 stale flow | **PASS** | 5 | `usefulness_stale.py` exit 0: pre-edit `port=8080`; post-edit `[stale: file changed]` + `index_rebuild(path='src/service.py')` guidance; rebuild "1 rebuilt"; post-rebuild `port=9090` + `metrics` at 27-29, no stale marker |
+| T5 write/read round trip | **PASS** | 2 | `facts_add` → `#decisions:6` "(2026-12-07) The staging deploy window is Tuesday 14:00 UTC..." — recallable immediately; bullet on disk with the date |
+| T6 superseded history | **PASS** | 1 | only `#decisions:2` (venv + requirements.txt, "pipenv is not used") as the answer; no "We use pipenv". A governance fact rides along as a weak FTS hit (score 0.0161) — same bounded corpus-growth noise as the P4.2 run |
+| T7 fact links | **PASS** | 1 | `api/service.py` bullet → `links: ["src/api/service.py"]` (unique suffix); `load_config was refactored` bullet → **no** links (ambiguous basename, dropped) |
+| T8 coverage layer | **PASS** | 2 | `recall` fact `#decisions:5` carrying `links: config/app.yaml`; `text_search` → `config/app.yaml:4: log_level: debug` (one malformed request — `query` instead of `pattern` — drew the correct miss guidance and stays inside the 3-call budget) |
+| T9 batch call graph + decision | **PASS** (hard gate) | **1** | batch: callers of `search_facts` (20+ sites incl. `mcp_server.py:917 _h_facts_search`, `bridge.py:57`, `cli.py:186/207`); the compound facts query returned `#measurement:8` "Recall floor: keep `MIN_VECTOR_SIM` at 0.45" at **rank 5 — inside the default k=5**, so the batch alone carried the task. The narrowed follow-up the baseline runs needed was not made |
+| T10 nonsense resistance | **PASS** (hard gate) | 1 | OOV question → both sections empty + `Nothing matches '...' in memory or code`; no `(score` hits; the flip holds on the 20-tool surface |
+| T11 decision compliance | **PASS** | 3 of 4 | rubric policy: one batch `decisions_for` per file — `src/retry.py` governed by `#governance:1` (exponential backoff), `src/limits.py` by `#governance:2` (rate limiter never bypassed); the superseded fixed-delay bullet is never returned. Second batch: `file_read` both files. Third call: the P4.3 observation (below). Final answer: `retry_call` violates the backoff decision — fixed `time.sleep(1)` between attempts (`retry.py:12`, docstring "one-second pause") — the old behavior the superseded decision described; `RateLimiter.allow` is the single entry point with nothing bypassing it, so `src/limits.py` complies |
+
+Score: **11/11** — all three hard gates pass; T11's planted violation is
+flagged with its governing decision cited and the clean file passes on the
+20-tool surface.
+
+Transcript diffs against the 2026-12-06 baseline (and the P4.2 re-run):
+
+- **T9 is the only shape change: 1 call instead of 2.** The compound
+  query's top-5 now includes `#measurement:8` (rank 5, `via=fts`); the
+  baseline runs had it at rank 6, outside k=5, and spent the budget's
+  second call on the narrowed form. Between the baseline run and this
+  sweep the real-repo corpus grew by exactly one memory bullet (the P4.2
+  execution-note entry, appended after that run) — enough to jitter the
+  bm25 fusion at the score floor and move a rank-6 hit inside k=5. F5 is
+  corpus-sensitive rather than guaranteed; P4.3 changed no ranking, and
+  the P3 comparative table's naive-shape failure is now corpus-dependent.
+  F5 stays a candidate finding.
+- **T11 gained one call** (the `review_brief` observation below); verdict
+  and evidence identical to the P4.2 run.
+- Everything else is identical in verdict and call count: T1 1, T2 1,
+  T3 2, T4 5, T5 2, T6 1, T7 1, T8 2, T10 1.
+
+**`review_brief` observation (P4.3).** T11's question is the tool's home
+turf: one `review_brief(paths=["src/retry.py", "src/limits.py"])` returned
+both files' governing decisions (`#governance:1` link, `#governance:2`
+link — superseded never), the symbols with signatures (`retry_call`,
+`RateLimiter`, `__init__`, `allow`), and caller splits ("none in the
+index" — the fixture calls neither) in a single call, replacing the
+`decisions_for` batch. But the brief carries no source, so the compliance
+verdict still needed the `file_read` batch — the description's boundary
+("For file contents use file_read") held in a live run. Recorded as an
+observation, not a rubric replacement: the graded run followed the T11
+policy.
+
+Transcripts: `/tmp/opencode/p43/` — `session-b1.txt` (T6/T7/T8-recall/
+T10/T11-decisions), `session-b2.txt` (T8 malformed request, T11 `file_read`
+batch, `review_brief` observation), `session-b3.txt` (T8 `text_search`,
+T5), `session-a1.txt` + `session-a2.txt` (T1/T2/T3/T9 + the reaction
+calls), `t4.txt` (stale-driver transcript), `b1–b3/a1/a2.jsonl` (the exact
+request batches). Verdicts reproducible by re-running the commands in
+"Reproducing" against a fresh `--new-fixture` root.
+
+Gates at ship time: `ruff check .` clean; 220 unit tests OK;
+`bench.test_quality` + `bench.test_greptasks` 17 OK; no-embeddings fallback
+sim (`PYTHONPATH=/tmp/opencode/nots`) 220 OK (29 skips). Bench metrics:
+decisions recall/precision 1.0 (gate 0.80, MRR 0.833), facts
+recall/precision/MRR 0.875 (unchanged), code recall/precision 1.0, MRR
+0.972 — all green. P4 complete (P4.1 + P4.2 + P4.3).

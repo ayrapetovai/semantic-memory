@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **`review_brief` — the reviewer's checklist in one call (P4.3, 20th
+  tool)**: pass the files you touched (from git; diff parsing stays out of
+  scope) and each file comes back with the symbols it defines and their
+  signatures, the call sites of those symbols split tests vs source (the
+  `--scope` path logic), the recorded decisions governing the file
+  (`decisions_for`'s path route), and index freshness with the
+  `index_rebuild` step when stale — the composition that used to be five
+  hand-composed calls (`symbol`, `callers`, `decisions_for`,
+  `index_stats`, `file_outline`). New `search.review_callers` matches a
+  symbol by qual and bare name in one query (method calls record the
+  receiver's "qual", so a single-column match misses them), deduped by call
+  site. Bounded to 10 paths per call, 15 symbols per file, 6 call sites per
+  symbol and 3 decisions per file — caps stated in the tool description.
+  Text and JSON views; the README threshold list now includes the P4.2
+  `decisions_for` gate (0.80) it had been missing.
 - **Compliance validation: offline gate + Mode B T11 (P4.2)**:
   `decisions_for` now has both proof layers. The offline gate adds a
   `decisions` group to the facts bench (`bench/test_quality.py`,

@@ -275,8 +275,8 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertIn("files", stats)
         self.assertIn("symbols with a vector", stats)
         # 13 + batch, plus Phase 5 topics_list and facts_list, plus text_search,
-        # plus P2.4 recall, plus P4.1 decisions_for.
-        self.assertEqual(len(mcp_server.TOOLS), 19)
+        # plus P2.4 recall, plus P4.1 decisions_for, plus P4.3 review_brief.
+        self.assertEqual(len(mcp_server.TOOLS), 20)
         self.assertEqual({"facts_list", "topics_list", "text_search"}
                          - {t["name"] for t in mcp_server.TOOLS}, set())
 
@@ -1001,6 +1001,152 @@ def notes():
         self.assertIn("'path'", mcp_server.call_tool(self.con, "decisions_for", {}))
 
 
+class ReviewBriefTest(unittest.TestCase):
+    """P4.3: review_brief is the reviewer's checklist in one call — per file,
+    symbols with signatures, callers split tests vs source, governing
+    decisions, and freshness (the composition recall does for search)."""
+
+    GOVERN = """# governance
+
+## Decision stream
+
+- (2026-12-01) The rate limiter must never be bypassed; see src/rate_limit.py.
+- (2026-12-02) RateLimiter.allow is the only entry point to the budget check.
+"""
+
+    LIMITER = '''"""Rate limiting."""
+
+
+class RateLimiter:
+    """Token bucket budget."""
+
+    def allow(self, n):
+        """Check whether a request fits the budget."""
+        return n > 0
+'''
+
+    MAIN = '''"""Entry point: the only source caller."""
+
+from src.rate_limit import RateLimiter
+
+
+def run():
+    """Run the guarded operation."""
+    limiter = RateLimiter()
+    return limiter.allow(1)
+'''
+
+    TESTS = '''"""Tests for the rate limiter."""
+
+from src.rate_limit import RateLimiter
+
+
+def test_allow():
+    """The budget check accepts positive requests."""
+    limiter = RateLimiter()
+    return limiter.allow(2)
+'''
+
+    def setUp(self):
+        self._memory = config.MEMORY_DIR
+        self._cwd = os.getcwd()
+        self.dir = tempfile.mkdtemp()
+        # freshness is cwd-based by design (root() is the process cwd), so the
+        # brief's file states only resolve inside the fixture root — the same
+        # pattern tests/test_freshness.py uses.
+        os.chdir(self.dir)
+        config.MEMORY_DIR = os.path.join(self.dir, "memory")
+        os.makedirs(config.MEMORY_DIR)
+        with open(os.path.join(config.MEMORY_DIR, "governance.md"), "w",
+                  encoding="utf-8") as f:
+            f.write(self.GOVERN)
+        for rel, body in (("src/rate_limit.py", self.LIMITER),
+                          ("src/main.py", self.MAIN),
+                          ("tests/test_rate_limit.py", self.TESTS)):
+            path = os.path.join(self.dir, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(body)
+        self.con = db.connect(os.path.join(self.dir, "index.db"))
+        codeindex.index_root(self.con, self.dir)
+        facts.rebuild_facts(self.con)
+
+    def tearDown(self):
+        os.chdir(self._cwd)
+        config.MEMORY_DIR = self._memory
+        self.con.close()
+
+    def brief(self, paths, fmt=None):
+        return mcp_server.call_tool(self.con, "review_brief",
+                                    dict(paths=paths, format=fmt) if fmt
+                                    else {"paths": paths})
+
+    def test_symbols_signatures_callers_split_and_decisions(self):
+        text = self.brief(["src/rate_limit.py", "src/main.py"])
+        # symbols with signatures
+        self.assertIn("RateLimiter.allow [function]  def allow(self, n):", text)
+        self.assertIn("RateLimiter [class]", text)
+        # callers with the tests/source split: allow is called from src/main.py
+        # and from tests/test_rate_limit.py
+        self.assertIn("callers: 2 (1 source, 1 test):", text)
+        self.assertIn("tests/test_rate_limit.py:", text)
+        self.assertIn("[test]", text)
+        # governing decisions: the path route — governance:1 names the file;
+        # the qual-only governance:2 needs decisions_for(symbol=...) (P4.1)
+        self.assertIn("decisions (1):", text)
+        self.assertIn("#governance:1 (link)", text)
+        # freshness state: nothing stale in a fresh index
+        self.assertNotIn("[stale", text)
+        self.assertNotIn("index_rebuild", text)
+
+    def test_json_view_carries_the_same_data(self):
+        data = json.loads(self.brief(["src/rate_limit.py"], fmt="json"))
+        self.assertEqual(["src/rate_limit.py"], [f["path"] for f in data["files"]])
+        f0 = data["files"][0]
+        self.assertFalse(f0["freshness"]["stale"])
+        quals = {s["qual"]: s for s in f0["symbols"]}
+        self.assertIn("RateLimiter.allow", quals)
+        self.assertEqual("def allow(self, n):", quals["RateLimiter.allow"]["sig"])
+        callers = quals["RateLimiter.allow"]["callers"]
+        self.assertEqual(2, callers["source"] + callers["tests"])
+        self.assertFalse(callers["more"])
+        self.assertEqual({False, True}, {s["isTest"] for s in callers["sites"]})
+        self.assertEqual([1], [h["num"] for h in f0["decisions"]])
+        self.assertEqual(1, f0["decisionsTotal"])
+        self.assertEqual([], data["stale"])
+
+    def test_stale_file_is_flagged_with_the_rebuild_step(self):
+        with open(os.path.join(self.dir, "src", "main.py"), "a",
+                  encoding="utf-8") as f:
+            f.write("\n# touched after indexing\n")
+        text = self.brief(["src/main.py"])
+        self.assertIn("[stale: file changed]", text)
+        self.assertIn("index_rebuild(path='src/main.py')", text)
+        data = json.loads(self.brief(["src/main.py"], fmt="json"))
+        self.assertTrue(data["files"][0]["freshness"]["stale"])
+        self.assertEqual("mtime_changed", data["files"][0]["freshness"]["reason"])
+        self.assertEqual([{"path": "src/main.py", "action": "index_rebuild",
+                           "reason": "mtime_changed"}], data["stale"])
+
+    def test_bounded_path_list(self):
+        paths = ["src/rate_limit.py", "src/rate_limit.py"]  # duplicate collapsed
+        paths += ["f%d.py" % i for i in range(11)]  # 12 unique in total
+        text = self.brief(paths)
+        self.assertIn("(2 more omitted, max 10 per call)", text)
+        data = json.loads(self.brief(paths, fmt="json"))
+        self.assertEqual(10, len(data["files"]))
+        self.assertEqual(2, data["omittedPaths"])
+        self.assertEqual(10, len(data["paths"]))
+
+    def test_missing_paths_guidance(self):
+        text = self.brief(["src/gone.py"])
+        self.assertIn("[not indexed]", text)
+        self.assertIn("symbols: none — file is not indexed", text)
+        self.assertIn("decisions: none recorded for this path", text)
+        # no paths at all: say what is missing
+        self.assertIn("'paths'", self.brief([]))
+
+
 class CapsKeyHintTest(unittest.TestCase):
     """P3.4 (F4): an ALL_CAPS key probe no hit carries points at text_search.
 
@@ -1301,6 +1447,12 @@ class ToolDescriptionTest(unittest.TestCase):
         # search; general fact search goes to facts_search.
         self.assertIn("Not general fact search", desc["decisions_for"])
         self.assertIn("use facts_search", desc["decisions_for"])
+        # review_brief: the composition tool — bounded, git-fed, and it neither
+        # reads file contents nor searches behavior.
+        self.assertIn("Bounded to 10 paths", desc["review_brief"])
+        self.assertIn("diff parsing is not done", desc["review_brief"])
+        self.assertIn("use file_read", desc["review_brief"])
+        self.assertIn("use code_search", desc["review_brief"])
 
 
 if __name__ == "__main__":

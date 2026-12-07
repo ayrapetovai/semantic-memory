@@ -223,6 +223,38 @@ fuses facts + code; `batch` fuses calls).
   stated in the tool description).
 - README/CHANGELOG/schema tests updated (tool count 20).
 
+#### Execution note (2026-12-07, shipped)
+
+Shipped as specified, as the 20th tool and as a dedicated tool (the
+batch-recipe veto window closed before implementation; the instruction
+locked it in). Caps, all stated in the tool description: 10 paths per call
+(duplicates collapsed, `omittedPaths` counts the rest), 15 symbols per
+file, 6 call sites per symbol, 3 decisions per file — overflow lines point
+at `file_outline`/`decisions_for` with the count dropped. New
+`search.review_callers(con, qual, k)` matches a symbol by qual and bare
+name in one query: a method call records the receiver's "qual" (e.g.
+`self.load()` inside the class), so a single-column match misses it; one
+row per call site, no freshness annotation (the brief carries file-level
+freshness). The handler `_h_review_brief` composes per file: symbol rows
+with signatures (`sym.sig`), callers split tests vs source through
+`config.is_test_path` (the shared `TEST_PATH_RE`), governing decisions via
+`search.decisions_for`'s path route (qual-only bullets stay with
+`decisions_for(symbol=...)` — the semantics the P4.2 offline gate locks),
+freshness via `freshness.file_state`/`stale_report` with the
+`index_rebuild` step, and miss guidance for not-indexed vs no-symbol vs
+ungoverned. The JSON view mirrors the same data (`paths`/`files`/
+`stale`/`omittedPaths`). Tests: `ReviewBriefTest` +5 — own
+`MEMORY_DIR`/DB fixture per the isolation convention, and a `chdir` for
+freshness (root is the process cwd by design, the pattern
+`tests/test_freshness.py` uses); tool-count pin 19→20; the boundary test
+pins the description phrases. README: count/list/boundary/`review_brief`
+paragraph/practical split; the threshold list gains the P4.2
+`decisions_for` gate (0.80) it had been missing. Gates: ruff clean, 220
+unit OK (215+5), bench 17 OK (code 1.0/1.0/0.972, decisions 1.0/1.0
+recall/precision — mrr 0.833, facts 0.875 unchanged), fallback sim 220 OK
+(29 skips). Final verification sweep: run-log entry in
+`bench/usefulness.md`.
+
 ### Implementation order
 
 1. **P4.1** — `decisions_for` (search + handler + README/CHANGELOG/schema

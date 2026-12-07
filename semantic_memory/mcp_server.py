@@ -154,6 +154,20 @@ TOOLS = [
          "k": {"type": "integer",
                "description": "Maximum decisions returned, default 10, max 50."},
          "format": _FORMAT}}},
+    {"name": "review_brief",
+     "description": "Per-file review brief: for each touched file, the symbols "
+                    "it defines with signatures, their callers split tests vs "
+                    "source, the recorded decisions governing it, and index "
+                    "freshness — a reviewer's checklist in one call. Pass the "
+                    "paths you touched (from git); diff parsing is not done "
+                    "here. Bounded to 10 paths per call. For file contents use "
+                    "file_read; for behavior search use code_search.",
+     "inputSchema": {"type": "object", "properties": {
+         "paths": {"type": "array", "items": {"type": "string"},
+                   "description": "Project-relative paths of the touched files, "
+                                  "as the index reports them; max 10 per call."},
+         "format": _FORMAT},
+         "required": ["paths"]}},
     {"name": "symbol",
      "description": "Symbol by name or qual (Class.method). Header, signature and "
                     "doc by default; request the body to read it in full.",
@@ -1021,6 +1035,112 @@ def _h_decisions_for(con, args):
     return ToolResult(data, data["message"])
 
 
+# review_brief caps (P4.3): the brief stays bounded for a large path list —
+# stated in the tool description, so an LLM splitting a review knows the shape.
+REVIEW_MAX_PATHS = 10
+REVIEW_SYMBOL_CAP = 15
+REVIEW_CALLER_CAP = 6
+REVIEW_DECISION_CAP = 3
+
+
+def _h_review_brief(con, args):
+    """P4.3: the reviewer's checklist in one call — what a file defines, who
+    calls it (tests vs source), which decisions govern it, whether the index
+    is fresh. The composition `recall` does for search, for review."""
+    raw = args.get("paths")
+    if isinstance(raw, str):
+        raw = [raw]
+    paths = []
+    for p in raw or []:
+        p = _norm_path(p)
+        if p and p not in paths:
+            paths.append(p)
+    if not paths:
+        msg = ("review_brief: 'paths' is required — the files you touched "
+               "(from git), as project-relative paths.")
+        return ToolResult({"paths": [], "files": [], "message": msg}, msg)
+    for p in paths:
+        if config.safe_path(root(), p) is None:
+            msg = "path escapes the project root: %r" % p
+            return ToolResult({"paths": [], "files": [], "message": msg}, msg)
+    omitted = max(0, len(paths) - REVIEW_MAX_PATHS)
+    paths = paths[:REVIEW_MAX_PATHS]
+
+    files_out = []
+    actions = []
+    parts = ["Review brief — %d file%s%s:" % (
+        len(paths), "" if len(paths) == 1 else "s",
+        " (%d more omitted, max %d per call)" % (omitted, REVIEW_MAX_PATHS)
+        if omitted else "")]
+    for rp in paths:
+        rows = con.execute(
+            "SELECT qual, kind, start, end, sig FROM sym WHERE file = ? "
+            "ORDER BY start", (rp,)).fetchall()
+        state = freshness.file_state(con, root(), rp)
+        dec = search.decisions_for(con, path=rp, k=REVIEW_DECISION_CAP)
+        sec = [rp + freshness.marker(state)]
+        syms_out = []
+        if rows:
+            over = len(rows) > REVIEW_SYMBOL_CAP
+            sec.append("  symbols (%d%s):" % (len(rows), "+" if over else ""))
+            for qual, kind, start, end, sig in rows[:REVIEW_SYMBOL_CAP]:
+                calls = search.review_callers(con, qual, REVIEW_CALLER_CAP + 1)
+                more = len(calls) > REVIEW_CALLER_CAP
+                calls = calls[:REVIEW_CALLER_CAP]
+                n_test = sum(1 for c in calls if config.is_test_path(c["file"]))
+                sec.append("    %d-%d  %s [%s]  %s" % (
+                    start, end, qual, kind, (sig or "")[:120]))
+                if calls:
+                    sec.append("      callers: %d%s (%d source, %d test): %s" % (
+                        len(calls), "+" if more else "",
+                        len(calls) - n_test, n_test,
+                        "; ".join("%s:%d%s" % (
+                            c["file"], c["line"],
+                            " [test]" if config.is_test_path(c["file"]) else "")
+                            for c in calls)))
+                else:
+                    sec.append("      callers: none in the index")
+                syms_out.append({
+                    "qual": qual, "kind": kind, "start": start, "end": end,
+                    "sig": sig,
+                    "callers": {
+                        "source": len(calls) - n_test, "tests": n_test,
+                        "more": more,
+                        "sites": [{"file": c["file"], "line": c["line"],
+                                   "isTest": config.is_test_path(c["file"])}
+                                  for c in calls]}})
+            if over:
+                sec.append("    ... %d more symbols; file_outline(path=%r)"
+                           % (len(rows) - REVIEW_SYMBOL_CAP, rp))
+        else:
+            sec.append("  symbols: %s" % (
+                "none — file is not indexed" if not state["indexed"]
+                else "none — file defines no symbols"))
+        if dec["hits"]:
+            sec.append("  decisions (%d%s):" % (
+                dec["total"], "+" if dec["total"] > len(dec["hits"]) else ""))
+            for h in dec["hits"]:
+                sec.append("    #%s:%d (%s) %s%s" % (
+                    h["topic"], h["num"], h["via"], h["text"],
+                    (" (%s)" % h["added"]) if h.get("added") else ""))
+            if dec["total"] > len(dec["hits"]):
+                sec.append("    ... %d more; decisions_for(path=%r)"
+                           % (dec["total"] - len(dec["hits"]), rp))
+        else:
+            sec.append("  decisions: none recorded for this path")
+        stale_lines, stale = freshness.stale_report([state])
+        sec.extend(stale_lines)
+        actions.extend(stale)
+        parts.append("\n".join(sec))
+        files_out.append({"path": rp, "freshness": state, "symbols": syms_out,
+                          "decisions": dec["hits"],
+                          "decisionsTotal": dec["total"]})
+    data = {"paths": paths, "files": files_out, "stale": actions}
+    if omitted:
+        data["omittedPaths"] = omitted
+    return ToolResult(data, "\n".join(parts))
+
+
 def _h_facts_add(con, args):
     result = facts.add_fact(con, args.get("text", ""), args.get("topic"),
                             force=bool(args.get("force")))
@@ -1187,6 +1307,7 @@ HANDLERS = {
     "facts_search": _h_facts_search,
     "recall": _h_recall,
     "decisions_for": _h_decisions_for,
+    "review_brief": _h_review_brief,
     "facts_add": _h_facts_add,
     "memory_lint": _h_memory_lint,
     "index_rebuild": _h_index_rebuild,

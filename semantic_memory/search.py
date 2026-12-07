@@ -833,6 +833,28 @@ def callers(con, name, k=20):
         for r in rows])
 
 
+def review_callers(con, qual, k=20):
+    """Call sites of one symbol for a review brief: qual match plus bare name.
+
+    Same call graph as `callers`, matched the way a reviewer asks about a file's
+    symbols: a method is found by its qual (call records that carry
+    ``Class.method``, e.g. `self.load()` inside the class) and by its bare name
+    (records that carry only ``load(...)`` — the receiver is a variable, so its
+    "qual" is the receiver's name, not the class). One query, one row per call
+    site; no freshness annotation — a review brief carries file-level freshness.
+    """
+    name = qual.rsplit(".", 1)[-1]
+    rows = con.execute(
+        "SELECT COALESCE(s.file, c.file) AS file, MAX(s.qual), MAX(s.kind), c.line "
+        "FROM call c LEFT JOIN sym s ON s.id = c.sym_id "
+        "WHERE (c.callee = ? OR c.callee_qual = ?) "
+        "GROUP BY COALESCE(s.file, c.file), c.line "
+        "ORDER BY COALESCE(s.file, c.file), c.line LIMIT ?",
+        (name, qual, k)).fetchall()
+    return [{"file": r[0], "qual": r[1], "kind": r[2], "line": r[3]}
+            for r in rows]
+
+
 def _sym_by(con, column, target, call_file):
     """Definition for a qualified alias or a bare name, preferring the call's file."""
     row = con.execute(
