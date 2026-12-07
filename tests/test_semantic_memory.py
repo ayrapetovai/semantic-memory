@@ -275,8 +275,8 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertIn("files", stats)
         self.assertIn("symbols with a vector", stats)
         # 13 + batch, plus Phase 5 topics_list and facts_list, plus text_search,
-        # plus P2.4 recall.
-        self.assertEqual(len(mcp_server.TOOLS), 18)
+        # plus P2.4 recall, plus P4.1 decisions_for.
+        self.assertEqual(len(mcp_server.TOOLS), 19)
         self.assertEqual({"facts_list", "topics_list", "text_search"}
                          - {t["name"] for t in mcp_server.TOOLS}, set())
 
@@ -844,6 +844,163 @@ def notes():
         self.assertIn("links: config/app.yaml", fact_part)
 
 
+class DecisionsForTest(unittest.TestCase):
+    """P4.1: decisions_for inverts fact links — "which decisions govern this
+    file or symbol?" — the compliance query behind behavioral sanity checks.
+    """
+
+    GOVERN = """# governance
+
+## Decision stream
+
+- (2026-12-01) The rate limiter must never be bypassed; see src/rate_limit.py.
+- (2026-12-02) RateLimiter.allow is the only entry point to the budget check.
+- (2026-12-03) The limiter thresholds live in config/app.yaml.
+- (2026-12-04) service.py is rebuilt per generation.
+- (2026-12-05) The old cache in src/gone.py was removed.
+- (2026-12-06) STORE.LOAD does the actual reading.
+- (2026-12-07, superseded 2026-12-08) Backoff used fixed delays in src/rate_limit.py.
+
+## Archive
+
+- (2026-11-01) The limiter budget lived in src/rate_limit.py.
+"""
+
+    LIMITER = '''"""Rate limiting."""
+
+
+class RateLimiter:
+    """Token bucket budget."""
+
+    def allow(self, n):
+        """Check whether a request fits the budget."""
+        return n > 0
+'''
+
+    NOTES = '''"""Notes service: doc-shaped helpers."""
+
+
+def notes():
+    """Return the notes."""
+    return []
+'''
+
+    def setUp(self):
+        self._memory = config.MEMORY_DIR
+        self.dir = tempfile.mkdtemp()
+        config.MEMORY_DIR = os.path.join(self.dir, "memory")
+        os.makedirs(config.MEMORY_DIR)
+        with open(os.path.join(config.MEMORY_DIR, "governance.md"), "w",
+                  encoding="utf-8") as f:
+            f.write(self.GOVERN)
+        # two service.py files: a bare `service.py` in a fact is ambiguous
+        for rel, body in (("src/rate_limit.py", self.LIMITER),
+                          ("src/service.py", SERVICE),
+                          ("docs/service.py", self.NOTES)):
+            path = os.path.join(self.dir, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(body)
+        cfg = os.path.join(self.dir, "config", "app.yaml")
+        os.makedirs(os.path.dirname(cfg), exist_ok=True)
+        with open(cfg, "w", encoding="utf-8") as f:
+            f.write("thresholds: 5\n")
+        self.con = db.connect(os.path.join(self.dir, "index.db"))
+        codeindex.index_root(self.con, self.dir)
+        facts.rebuild_facts(self.con)
+
+    def tearDown(self):
+        config.MEMORY_DIR = self._memory
+        self.con.close()
+
+    def call(self, args):
+        return json.loads(mcp_server.call_tool(
+            self.con, "decisions_for", dict(args, format="json")))
+
+    def test_path_route_governs_code_and_non_code_files(self):
+        out = self.call({"path": "src/rate_limit.py"})
+        self.assertEqual([1], [h["num"] for h in out["hits"]])
+        self.assertEqual("governance", out["hits"][0]["topic"])
+        self.assertEqual("link", out["hits"][0]["via"])
+        self.assertEqual(1, out["total"])
+        # a non-code path governs through the same P3.2 machinery (_fs_link)
+        cfg = self.call({"path": "config/app.yaml"})
+        self.assertEqual([3], [h["num"] for h in cfg["hits"]])
+        text = mcp_server.call_tool(self.con, "decisions_for",
+                                    {"path": "src/rate_limit.py"})
+        self.assertIn("Decisions governing src/rate_limit.py:", text)
+        self.assertIn("#governance:1 (link)", text)
+        self.assertIn("never be bypassed", text)
+
+    def test_symbol_route_covers_file_links_and_qual_mentions(self):
+        out = self.call({"symbol": "RateLimiter.allow"})
+        self.assertEqual([1, 2], [h["num"] for h in out["hits"]])
+        self.assertEqual("link", out["hits"][0]["via"])     # the file fact
+        self.assertEqual("mention", out["hits"][1]["via"])  # the qual fact
+        # qual mentions match case-insensitively; the ambiguous service.py
+        # bullet governs neither file
+        load = self.call({"symbol": "Store.load"})
+        self.assertEqual([6], [h["num"] for h in load["hits"]])
+        self.assertEqual("mention", load["hits"][0]["via"])
+        # k truncation is reported, not silent
+        capped = self.call({"symbol": "RateLimiter.allow", "k": 1})
+        self.assertEqual(1, len(capped["hits"]))
+        self.assertEqual(2, capped["total"])
+        text = mcp_server.call_tool(self.con, "decisions_for",
+                                    {"symbol": "RateLimiter.allow", "k": 1})
+        self.assertIn("1 more; raise k", text)
+
+    def test_path_and_symbol_union_and_narrow(self):
+        out = self.call({"path": "src/rate_limit.py", "symbol": "RateLimiter.allow"})
+        self.assertEqual([1, 2], [h["num"] for h in out["hits"]])
+        text = mcp_server.call_tool(self.con, "decisions_for",
+                                    {"path": "src/rate_limit.py",
+                                     "symbol": "RateLimiter.allow"})
+        self.assertIn("and symbol 'RateLimiter.allow'", text)
+        # the symbol is narrowed to the path: a symbol from another file
+        # contributes nothing, the path route still governs
+        narrow = self.call({"path": "config/app.yaml", "symbol": "RateLimiter.allow"})
+        self.assertEqual([3], [h["num"] for h in narrow["hits"]])
+
+    def test_ambiguous_and_dead_tokens_govern_nothing(self):
+        # two service.py files: the bare-name bullet links to nothing (P3.2),
+        # so it governs neither the full path nor the bare query
+        self.assertEqual(0, self.call({"path": "src/service.py"})["total"])
+        self.assertEqual(0, self.call({"path": "service.py"})["total"])
+        # the fact names src/gone.py, but the file does not exist
+        self.assertEqual(0, self.call({"path": "src/gone.py"})["total"])
+
+    def test_superseded_and_archived_never_govern(self):
+        # both history bullets name src/rate_limit.py; only the live one does
+        text = mcp_server.call_tool(self.con, "decisions_for",
+                                    {"path": "src/rate_limit.py"})
+        self.assertEqual(1, self.call({"path": "src/rate_limit.py"})["total"])
+        self.assertNotIn("Backoff", text)
+        self.assertNotIn("limiter budget", text)
+
+    def test_miss_guidance_is_a_signal_not_silence(self):
+        # an indexed file with no governing decision: a real answer
+        miss = mcp_server.call_tool(self.con, "decisions_for",
+                                    {"path": "docs/service.py"})
+        self.assertIn("No recorded decision governs", miss)
+        self.assertIn("ungoverned", miss)
+        self.assertIn("facts_add", miss)
+        j = self.call({"path": "docs/service.py"})
+        self.assertEqual([], j["hits"])
+        self.assertIn("message", j)
+        # a path that exists nowhere
+        self.assertIn("No such file", mcp_server.call_tool(
+            self.con, "decisions_for", {"path": "src/gone.py"}))
+        # an indexed symbol with no decision: the gap is in memory
+        self.assertIn("the gap is in memory", mcp_server.call_tool(
+            self.con, "decisions_for", {"symbol": "notes"}))
+        # an unknown symbol gets the symbol miss machinery
+        self.assertIn("not in the index", mcp_server.call_tool(
+            self.con, "decisions_for", {"symbol": "Nope.nope"}))
+        # neither argument: say so
+        self.assertIn("'path'", mcp_server.call_tool(self.con, "decisions_for", {}))
+
+
 class CapsKeyHintTest(unittest.TestCase):
     """P3.4 (F4): an ALL_CAPS key probe no hit carries points at text_search.
 
@@ -1140,6 +1297,10 @@ class ToolDescriptionTest(unittest.TestCase):
         # separate and exact-text work goes to text_search.
         self.assertIn("A fact never enters the code ranking", desc["recall"])
         self.assertIn("use text_search", desc["recall"])
+        # decisions_for: the inversion query — governing decisions, not topic
+        # search; general fact search goes to facts_search.
+        self.assertIn("Not general fact search", desc["decisions_for"])
+        self.assertIn("use facts_search", desc["decisions_for"])
 
 
 if __name__ == "__main__":

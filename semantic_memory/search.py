@@ -465,6 +465,92 @@ def fact_links(con, text):
     return links
 
 
+_MENTION_RE = re.compile(r"[\w./-]+")
+
+
+def _mention_tokens(text):
+    """Broad path-like tokens of a fact body, normalised (P4.1 mention route).
+
+    Wider than _FACT_PATH_RE: extensionless paths (`docs/architecture`) and
+    case variants are included too. Edge punctuation is stripped; whether a
+    token resolves is the caller's job, so ambiguous and dead tokens stay
+    governed by the P3.2 rules.
+    """
+    out = set()
+    for tok in _MENTION_RE.findall(text):
+        t = tok[2:] if tok.startswith("./") else tok.lstrip("/")
+        t = t.rstrip(".")
+        if t:
+            out.add(t)
+    return out
+
+
+def _governs(con, text, targets, quals):
+    """How one fact governs a decisions_for query: "link", "mention" or None.
+
+    Link route: a resolved fact link equals a target file (case-insensitive).
+    Mention route: the fact body names a target path as a token — equal
+    case-insensitively — and the token resolves under the P3.2 rules, so
+    ambiguous and dead tokens govern nothing. Qual route: the fact names a
+    matched qual as a dotted token, case-insensitively; path tokens are
+    masked first, the same way fact_links does.
+    """
+    if targets:
+        for link in fact_links(con, text):
+            if link.lower() in targets:
+                return "link"
+        for tok in _mention_tokens(text):
+            if tok.lower() in targets and _file_link(con, tok) is not None:
+                return "mention"
+    if quals:
+        masked = _FACT_PATH_RE.sub(" ", text)  # a path token is not a qual
+        for m in _FACT_QUAL_RE.finditer(masked):
+            if m.group(0).lower() in quals:
+                return "mention"
+    return None
+
+
+def decisions_for(con, path=None, symbol=None, k=10):
+    """The decisions that govern a file or symbol (P4.1).
+
+    Inverts fact_links: "what did this project decide about this code?" —
+    the behavioral-sanity query. A fact governs a file when one of its
+    resolved links equals the file, or the fact body names the file path as
+    an unambiguous token (case-insensitive). A symbol governs through its
+    owning file(s) — resolved like the `symbol` tool — plus facts naming any
+    matched qual as a token. With both arguments the symbol is narrowed to
+    the path and the two governances union.
+
+    Resolution stays query-time (the P3.2 precedent: no stored link table,
+    links follow file moves), so the cost is O(active facts) per call. Only
+    active bullets can govern: the fact table holds neither archived nor
+    superseded ones.
+
+    Returns {"hits": [...], "total": n}; hits carry topic, num, text, added
+    and via ("link" or "mention"), ordered by topic then num, and total
+    counts what k dropped.
+    """
+    path = (path or "").replace("\\", "/").strip()
+    path = path[2:] if path.startswith("./") else path.lstrip("/")
+    files = {path} if path else set()
+    quals = set()
+    if symbol:
+        rows = symbol_by_name(con, symbol, 50, path_filter=path or None)
+        files.update(r["file"] for r in rows)
+        quals.update(r["qual"].lower() for r in rows)
+    targets = {f.lower() for f in files}
+    hits, total = [], 0
+    for topic, num, text, added in con.execute(
+            "SELECT topic, num, text, added FROM fact ORDER BY topic, num"):
+        via = _governs(con, text, targets, quals)
+        if via:
+            total += 1
+            if len(hits) < k:
+                hits.append({"topic": topic, "num": num, "text": text,
+                             "added": added, "via": via})
+    return {"hits": hits, "total": total}
+
+
 def search_facts(con, query, k=5, topic=None, use_embed=True, exclude_topics=None,
                  min_sim=None):
     """Facts ranked by hybrid FTS + vectors.

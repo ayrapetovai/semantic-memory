@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **`decisions_for` — the compliance query (P4.1)**: new tool (the 19th)
+  inverts `fact_links`: "which decisions govern this file or symbol?" — the
+  behavioral-sanity query behind refactoring and code review. A fact governs
+  a file when one of its resolved links equals the file (exact, P3.2
+  semantics) or when the fact body names the file path as a token that
+  resolves under the same rules, so ambiguous bare names and dead paths
+  govern nothing. A symbol governs through its owning file(s) — resolved
+  like the `symbol` tool — plus facts naming any matched qual as a dotted
+  token, case-insensitively; with both `path` and `symbol`, the symbol is
+  narrowed to the path and the two governances union. Resolution stays
+  query-time (the P3.2 precedent: no stored link table, links follow file
+  moves), and superseded/archived bullets never govern because the fact
+  table holds only active ones. Each hit carries `via` (`link`/`mention`)
+  and `total` reports what `k` dropped. An ungoverned file is a real
+  answer, not an error: miss guidance distinguishes paths that exist
+  nowhere from known-but-ungoverned files, and an indexed symbol with no
+  recorded decision says the gap is in memory.
 - **Exact-key bootstrap hint; session-scoped staleness documented (P3.3,
   P3.4)**: module-level constants are assignments, not symbols, so an unknown
   exact key bootstraps in two steps — memory (`recall`/`facts_search`)

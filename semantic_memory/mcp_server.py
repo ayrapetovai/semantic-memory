@@ -136,6 +136,24 @@ TOOLS = [
                                      "exact tokens only."},
          "format": _FORMAT},
          "required": ["query"]}},
+    {"name": "decisions_for",
+     "description": "The decisions that govern a file or symbol: memory bullets "
+                    "whose links resolve to it, or that name its path or qual. "
+                    "The behavioral-sanity query: what did this project decide "
+                    "about this code? Not general fact search: use facts_search "
+                    "for a topic, recall for memory and code in one call. "
+                    "Superseded and archived bullets never govern; an ungoverned "
+                    "file is a real answer, not an error.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string",
+                  "description": "Project-relative path as the index reports it "
+                                 "(src/service.py); non-code files govern too."},
+         "symbol": {"type": "string",
+                    "description": "Symbol name or qual (Class.method), resolved "
+                                   "like the symbol tool."},
+         "k": {"type": "integer",
+               "description": "Maximum decisions returned, default 10, max 50."},
+         "format": _FORMAT}}},
     {"name": "symbol",
      "description": "Symbol by name or qual (Class.method). Header, signature and "
                     "doc by default; request the body to read it in full.",
@@ -948,6 +966,61 @@ def _h_recall(con, args):
     return ToolResult(data, "\n".join(parts))
 
 
+def _h_decisions_for(con, args):
+    """P4.1: the compliance query — which decisions govern this file/symbol?"""
+    path = args.get("path")
+    symbol = str(args.get("symbol") or "").strip()
+    k = max(1, min(int(args.get("k") or 10), 50))
+    if not path and not symbol:
+        msg = ("decisions_for: provide 'path' and/or 'symbol' — the file or "
+               "symbol to check the recorded decisions against.")
+        return ToolResult({"path": path, "symbol": symbol or None,
+                           "hits": [], "message": msg}, msg)
+    view = search.decisions_for(con, path=path, symbol=symbol or None, k=k)
+    hits = view["hits"]
+    data = {"path": path, "symbol": symbol or None, "total": view["total"]}
+    if hits:
+        parts = [path] if path else []
+        if symbol:
+            parts.append("symbol %r" % symbol)
+        lines = ["Decisions governing %s:" % " and ".join(parts)]
+        for h in hits:
+            lines.append("  #%s:%d (%s) %s%s" % (
+                h["topic"], h["num"], h["via"], h["text"],
+                (" (%s)" % h["added"]) if h.get("added") else ""))
+        if view["total"] > len(hits):
+            lines.append("... %d more; raise k." % (view["total"] - len(hits)))
+        data["hits"] = hits
+        return ToolResult(data, "\n".join(lines))
+    # a miss is a signal, not a failure (P3.1): say what governs nothing, and why
+    lines = []
+    if path:
+        lines.append("No recorded decision governs %r." % path)
+        full = config.safe_path(root(), path)
+        known = (con.execute("SELECT 1 FROM file WHERE path = ?", (path,))
+                 .fetchone() is not None
+                 or (full is not None and os.path.isfile(full)))
+        if known:
+            lines.append("The file is known but nothing in memory names or links "
+                         "it — a real answer: it is ungoverned. Record the "
+                         "decision with facts_add, or search the mechanism with "
+                         "facts_search.")
+        else:
+            lines.append("No such file under the project root and none in the "
+                         "index — check the path, or index_rebuild(path=%r)."
+                         % path)
+    if symbol:
+        lines.append("No recorded decision governs symbol %r." % symbol)
+        if search.symbol_by_name(con, symbol):
+            lines.append("The symbol is indexed; the gap is in memory — "
+                         "facts_add records the missing decision.")
+        else:
+            lines.append(_fmt_miss(con, symbol))
+    data["hits"] = []
+    data["message"] = "\n".join(lines)
+    return ToolResult(data, data["message"])
+
+
 def _h_facts_add(con, args):
     result = facts.add_fact(con, args.get("text", ""), args.get("topic"),
                             force=bool(args.get("force")))
@@ -1113,6 +1186,7 @@ HANDLERS = {
     "facts_list": _h_facts_list,
     "facts_search": _h_facts_search,
     "recall": _h_recall,
+    "decisions_for": _h_decisions_for,
     "facts_add": _h_facts_add,
     "memory_lint": _h_memory_lint,
     "index_rebuild": _h_index_rebuild,

@@ -107,6 +107,29 @@ bullets, and `sym` maps a symbol to its owning file.
 - A file with no governing decision returns the miss guidance, not silence.
 - Unit tests pin every bullet above; the schema/tool-count tests are updated.
 
+#### Execution note (2026-12-07, shipped)
+
+Shipped as specified, with one refinement settled during implementation:
+the mention route requires the token to resolve under the P3.2 rules
+(`_file_link(tok) is not None`), so ambiguous bare names and dead paths
+govern nothing by construction — the criterion holds positively, not by
+exclusion. Mention tokenization is broader than `_FACT_PATH_RE`
+(`[\w./-]+`, `./`-stripped, trailing dots removed) so extensionless paths
+and case variants are covered; the qual route masks path tokens first,
+exactly as `fact_links` does. With both arguments the symbol is resolved
+via `symbol_by_name(path_filter=...)` (narrowed) and the file and symbol
+governances union. The handler renders `#topic:num (via) text (added)`
+lines plus `... N more; raise k.`; miss guidance distinguishes
+not-on-disk/not-indexed ("No such file ... index_rebuild") from
+known-but-ungoverned ("a real answer ... facts_add"), and reuses
+`_fmt_miss` only for symbols that are not indexed. `DecisionsForTest`:
++6 tests on the RecallTest fixture pattern (own `MEMORY_DIR` + own DB;
+two `service.py` files make the bare basename ambiguous). Gates: ruff
+clean, 215 unit OK, bench 16 OK (metrics identical to baseline),
+fallback sim 215 OK (29 skips). Docs: README (count 18 → 19, tools list,
+boundary sentence, `decisions_for` paragraph, practical split),
+CHANGELOG bullet.
+
 ### P4.2 — compliance validation (offline gate + Mode B T11)
 
 #### Problem

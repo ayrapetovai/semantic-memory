@@ -29,7 +29,7 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
   - `search.py` — hybrid: SQLite FTS5 over tokens (including camelCase splitting) +
     MiniLM vectors, merged by rank; the vector branch runs only when exact tokens
     cannot fill the answer, and `fast` mode skips it entirely;
-  - `mcp_server.py` — MCP server on stdio, 18 tools, no external dependencies;
+  - `mcp_server.py` — MCP server on stdio, 19 tools, no external dependencies;
   - `bridge.py` — NDJSON bridge for the plugin (`recall` / `add` / `reindex` / `lint` / `stats`);
   - `cli.py` — the same functionality from the command line;
   - `gc.py` — removes orphaned per-root index databases from the cache.
@@ -475,9 +475,10 @@ Get-Content tests/mcp_requests.jsonl | .venv\Scripts\python.exe -m semantic_memo
 cat tests/mcp_requests.jsonl | .venv/bin/python -m semantic_memory.mcp
 ```
 
-Tools (18): `code_search`, `text_search`, `batch`, `recall`, `symbol`, `callers`, `callees`,
-`references`, `file_outline`, `file_read`, `project_map`, `topics_list`, `facts_list`,
-`facts_search`, `facts_add`, `memory_lint`, `index_rebuild`, `index_stats`. Read tools
+Tools (19): `code_search`, `text_search`, `batch`, `recall`, `decisions_for`,
+`symbol`, `callers`, `callees`, `references`, `file_outline`, `file_read`,
+`project_map`, `topics_list`, `facts_list`, `facts_search`, `facts_add`,
+`memory_lint`, `index_rebuild`, `index_stats`. Read tools
 also accept `format: "json"`, which returns the structured data the text is rendered
 from; write tools stay text-only.
 `text_search` is the grep-shaped tool: literal (default) or regex search over live
@@ -488,8 +489,9 @@ need `includeHidden: true`. It never touches the index, so it works on a fresh
 checkout before anything is indexed.
 Each description states its own boundary: `code_search` and `references` send
 exact literals, regexes and arbitrary text to `text_search`, `file_outline` and
-`project_map` cover indexed files only, and `index_stats` is the freshness
-check to run before trusting symbol results.
+`project_map` cover indexed files only, `index_stats` is the freshness
+check to run before trusting symbol results, and `decisions_for` sends
+general fact search to `facts_search`.
 **Index coverage.** The symbol index walks the project root and indexes source
 files by extension (python, javascript, typescript, go, rust, java, csharp,
 c/cpp, ruby, php), skipping `SKIP_DIRS` (`.git`, `node_modules`, `venv`,
@@ -594,12 +596,19 @@ decision. A fact bullet that names an indexed file or a `Class.method` carries
 match case-insensitively; ambiguous or unresolvable tokens link to nothing), and
 `topic`/`excludeTopics` scope the facts side only. CLI:
 `semantic-memory recall "query"`.
+`decisions_for` inverts those links: "which decisions govern this file or
+symbol?" is the compliance query behind behavioral sanity checks — a fact
+governs via a resolved link or by naming the path/qual (case-insensitively),
+ambiguous or dead tokens govern nothing, and superseded/archived bullets never
+govern. Resolution stays query-time, so links follow file moves; each hit
+carries `via` (`link`/`mention`) and `total` reports what `k` dropped. An
+ungoverned file is a real answer with miss guidance, not an error.
 Practical split: `text_search` for exact identifiers, config strings and regexes in
 live files; grep outside the project root;
 `code_search` for "where/how does X work" without the code's vocabulary;
 `callers`/`callees`/`refs` for the graph; `recall` for memory and code in one
-call; `facts_search` for memory alone, and `topics_list`/`facts_list` to read
-memory as it is written.
+call; `decisions_for` for what governs a file or symbol; `facts_search` for
+memory alone, and `topics_list`/`facts_list` to read memory as it is written.
 
 ## Measurement and limits
 
