@@ -1,5 +1,90 @@
 # Semantic-memory MCP — plan
 
+## Gate fix: the node plugin test (decided 2026-12-07 — implementation pending)
+
+> Accepted by the user 2026-12-07: the project does not need nodejs locally;
+> CI keeps the guarantee; the broken test gets a one-line fix. **No code has
+> changed yet** — this section records the decision; implementation is step 0
+> of the P5 implementation order below.
+
+### The finding
+
+Closing out the `memory/` tracking commit, the `node --test tests/plugin` gate
+was run on this machine for the first time — node is not installed here (no
+binary anywhere, though the gate is in the rhythm), so it had been **silently
+never run locally**; a throwaway v22.12.0 was fetched into `/tmp/opencode/node`
+just to run it. Result: **17/18** — one deterministic failure: *"the periodic
+sweep drops idle bridges"* (`tests/plugin/bridges.test.mjs:175`).
+
+The root cause is in the test harness's fake clock, not the product code:
+
+- `advance()` reschedules an interval with
+  `jobs.set(id, { fn: job.fn, at: job.at + job.every })` (line 36) — **dropping
+  `every`**. On the next fire the job takes the one-shot branch and is deleted,
+  so every "interval" fires exactly twice and dies.
+- In the failing test the sweep fires at t=2000 and t=3000 — too early to
+  evict (2000 < the 5000 ms idle window) — then never fires again, and the
+  bridge stays in the registry. Manual `evictIdle(7000)` evicts correctly: the
+  product code is fine. Verified with an instrumented repro.
+- **Broken since birth:** test and harness were both born in `3563f01`
+  (2026-11-23); neither file has been touched since. The failure is
+  deterministic pure-JS logic, independent of node version.
+- `origin/main` contains both the broken test (`3563f01`) and the CI `plugin`
+  job that runs it (`.github/workflows/tests.yml:61–68`, added in `8d36667`;
+  `setup-node@v4`, node 20), so every CI run since then has faced the failure —
+  CI is likely red. Could not verify remotely from this machine (GitHub API
+  unreachable; the remote is ssh-only).
+
+The product runtime never needed node (OpenCode embeds Bun; the plugin's
+`package.json` is a module-resolution marker; no build/typecheck step exists
+anywhere in the repo). The test gate was the only consumer — and it silently
+skipped, which is how a broken test survived two weeks.
+
+### Decision (accepted 2026-12-07)
+
+1. **The project does not need nodejs locally.**
+2. **CI remains the guarantee.** The `plugin` job keeps running
+   `node --test tests/plugin` on every push/PR; that is where the JS logic is
+   verified.
+3. **The local gate becomes conditional and loud:** run the plugin tests only
+   if a JS runtime (`node` or `bun`) is present; otherwise print a visible
+   `SKIP (no JS runtime; CI enforces)`. The mechanism (a small runner such as
+   `tests/plugin/run.sh`, or a rhythm note) is an implementation detail. The
+   silence that let the failure hide is eliminated either way.
+4. **One-line fix for the fake clock** (test-only, `bridges.test.mjs:36`):
+   keep `every` when rescheduling —
+   `jobs.set(id, { fn: job.fn, at: job.at + job.every, every: job.every })`.
+   Only the sweep test exercises an interval that must fire more than twice
+   (verified 2026-12-07: every other test runs with the default
+   `sweepMs: 10_000_000`, so its sweep never fires inside the test window), so
+   nothing else is affected. The fix, plus a push, is what turns CI green.
+5. **Option C kept as a P5 design input, not a commitment:** at P5.2, consider
+   moving presentation logic (`formatDriftAlert`) to the bridge side — the
+   drift query already crosses the bridge — leaving plugin JS as thin wiring.
+   It *reduces but does not eliminate* the JS surface (`bridges.mjs` registry
+   tests stay JS), so it is not a fix for this finding; decide at P5.2
+   implementation time.
+
+### Alternatives considered
+
+- **Install node/bun on dev machines** (keep the gate strict locally):
+  rejected — a dependency to remember on every machine; this machine lacked
+  it, which is exactly how the gate silently skipped. Revisit only if a future
+  phase genuinely needs a local JS runtime.
+- **Drop the JS unit tests:** rejected — they test real logic (queueing,
+  restart backoff, idle eviction); CI already provides a JS runtime, so
+  dropping tests to dodge a local runner inverts the incentive.
+
+### Consequences for the plan below
+
+- The P5 implementation order gains **step 0** (this fix + the conditional
+  runner) — independent of P5, lands first so P5's gates run honestly.
+- The gates block below runs the plugin tests through the conditional runner;
+  CI is unchanged and remains the guarantee.
+- Records owed gains a CHANGELOG bullet and a `memory/plugin.md` fact (the
+  finding, the decision, the broken-since-birth detail). README needs no
+  change — the gate lives only in PLAN.md and CI (verified 2026-12-07).
+
 ## P5 — drift alerts on edit (planned 2026-12-07)
 
 > Supersedes the P3 and P4 plans, both complete and shipped. Their full text is
@@ -182,6 +267,11 @@ These are pure, so they get real Node tests; the hook wiring in `index.ts` stays
 thin (the existing coverage split: `bridges.mjs` + `lib.mjs` are tested, hook
 wiring is not — see Non-goals).
 
+Design input from the gate fix (2026-12-07): consider moving `formatDriftAlert`
+to the bridge side (the drift query already crosses the bridge) to shrink the
+tested JS surface; decide at implementation time — the `bridges.mjs` registry
+tests stay JS either way, so this reduces but does not eliminate the runner.
+
 #### P5.3 — plugin: hook wiring + config (`index.ts`)
 
 - New options, both read in `setup` alongside `inject`/`distill`:
@@ -357,6 +447,9 @@ implementation. Evidence and consequences:
 
 ### Implementation order
 
+0. **Gate fix** (section above; independent of P5) — the one-line fake-clock
+   fix in `tests/plugin/bridges.test.mjs` + the conditional local runner (loud
+   `SKIP` when no JS runtime). Lands first so P5's gates run honestly.
 1. **P5.1** — bridge `decisions_for` command + handler + in-process unit test +
    subprocess smoke → gates.
 2. **P5.2** — `lib.mjs` helpers (`editedPaths`, `formatDriftAlert`, `driftKey`) +
@@ -381,7 +474,9 @@ from the design.)*
 .venv/bin/python -m unittest bench.test_quality bench.test_greptasks
 # no-embeddings fallback sim (per bench/usefulness.md repro steps)
 .venv/bin/python bench/usefulness_stale.py                      # T4 driver, must print PASS
-node --test tests/plugin                                        # CI plugin job
+# plugin tests via the gate-fix conditional runner (node/bun if present, loud
+# SKIP otherwise); CI's plugin job remains the guarantee
+node --test tests/plugin
 ```
 
 - No MCP-surface/ranking change → a full usefulness re-run is **not required**
@@ -389,8 +484,9 @@ node --test tests/plugin                                        # CI plugin job
   hard gates (`test_quality`/`test_greptasks`) + the plugin tests are the
   relevant verification. Baselines to hold: ruff clean; 220+ unit OK (plus the
   new `decisions_for` bridge test); bench facts 0.875/0.875/0.875, decisions 1.0/1.0 (mrr
-  0.833), code 1.0/1.0/0.972; fallback sim 29 skips; `node --test tests/plugin`
-  green.
+  0.833), code 1.0/1.0/0.972; fallback sim 29 skips; plugin tests green (today
+  17/18 — the pre-existing sweep failure step 0 repairs; see the gate-fix
+  section).
 - Manual end-to-end (once): attach the plugin to a fixture root with a governed
   file, edit it, confirm the `<drift-alert>` block appears on the next turn; edit
   an ungoverned file, confirm silence; edit the governed file twice within one
@@ -417,8 +513,13 @@ node --test tests/plugin                                        # CI plugin job
 - Tests: the in-process `decisions_for` bridge test (collected module) + the
   `decisions_for` line in `tests/test_bridge.py` + `tests/plugin/lib.test.mjs`
   additions (multi-file `editedPaths`, window-aware `driftKey`).
+- Gate fix (step 0): CHANGELOG (Unreleased) bullet + a `memory/plugin.md`
+  fact — the finding, the decision (no local nodejs; CI enforces; conditional
+  local gate), and the broken-since-birth detail (`3563f01`, `8d36667`).
 
 ### Starting state
 
-Working tree clean at `fff547e` (P4.3 shipped); `main` is 4 ahead of
-`origin/main`, intentionally unpushed. Baselines per the gates above.
+Working tree clean at `8a4c84b` (memory/ tracking shipped 2026-12-07); `main`
+is 6 ahead of `origin/main`, intentionally unpushed. The gate-fix section above
+records the node plugin-test finding; its fix is step 0 of the implementation
+order. Baselines per the gates above.
