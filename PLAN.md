@@ -405,7 +405,10 @@ node --test tests/plugin                                        # CI plugin job
   paragraph + the `driftAlerts` and `driftDedup` options in the options jsonc
   block (~line 342+). Tool count stays 20 (no new MCP tool).
 - `CHANGELOG.md`: an Unreleased bullet (top — newest first).
-- `memory/plugin.md`: local facts (gitignored) — the drift-alert design, the
+- `memory/plugin.md`: facts — note the convention change of 2026-12-07:
+  `memory/` is now tracked by git (the decision stream is shared across
+  developers and machines; the 2026-12-02 local-only rule in
+  `memory/commit.md` is superseded). Record: the drift-alert design, the
   default-ON rationale, the `driftDedup` window (default `turn`), the bridge
   `decisions_for` batch command, the path-capture strategy (absolute `filePath`
   → relativize; multi-file apply_patch) and its caveat.

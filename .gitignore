@@ -1,6 +1,4 @@
 .venv/
-memory/
-!bench/fixtures/usefulness_root/memory/
 .models/
 index.db
 .indexes/
