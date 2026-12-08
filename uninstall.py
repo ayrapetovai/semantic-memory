@@ -45,7 +45,8 @@ def config_variants(path):
     """The config file names OpenCode accepts at one location: the given
     opencode.jsonc plus its opencode.json twin. Only the ones that exist are
     touched, so a project using either name is cleaned."""
-    return [path, os.path.splitext(path)[0] + ".json"]
+    twin = os.path.splitext(path)[0] + ".json"
+    return [path, twin] if twin != path else [path]
 
 IS_WIN = os.name == "nt"
 VENV_PY = os.path.join(ROOT, ".venv", "Scripts", "python.exe") if IS_WIN else \
@@ -62,7 +63,10 @@ def pick_python():
 def running_inside(venv_dir):
     """True when the current interpreter's executable lives inside venv_dir."""
     exe = os.path.abspath(sys.executable or "")
-    return bool(exe) and exe.startswith(os.path.abspath(venv_dir) + os.sep)
+    prefix = os.path.abspath(venv_dir) + os.sep
+    if IS_WIN:  # Windows paths are case-insensitive
+        exe, prefix = exe.lower(), prefix.lower()
+    return bool(exe) and exe.startswith(prefix)
 
 
 # ---------------------------------------------------------------- plan/apply runner
@@ -95,8 +99,8 @@ def _is_server_cmd(cmd):
         return False
     # Unquoted and quoted forms: Windows quotes paths with spaces, so the
     # script name can end the line, be followed by arguments, or sit in quotes.
-    if (cmd.endswith("run_mcp.py") or "run_mcp.py " in cmd
-            or cmd.endswith('run_mcp.py"') or 'run_mcp.py" ' in cmd):
+    # Lookarounds keep a longer name (myrun_mcp.py) from matching.
+    if re.search(r'(?<![\w.])run_mcp\.py(?![\w.])', cmd):
         return True
     if " -m semantic_memory.bridge" in cmd:
         return True
@@ -180,7 +184,8 @@ def _windows_processes():
         if status != 0 or not pbi.PebBaseAddress:
             return None
         wow = wintypes.BOOL(False)
-        kernel32.IsWow64Process(handle, ctypes.byref(wow))
+        if not kernel32.IsWow64Process(handle, ctypes.byref(wow)):
+            return None
         if wow.value:  # 32-bit target: 4-byte pointers, lower offsets
             pp_off, cl_off, ptr = 0x10, 0x40, 4
         else:
@@ -412,7 +417,10 @@ def element_references(elem):
     if text.startswith('"'):
         end = quoted_end(text, 0)
         return end is not None and plugin_ref(text[1:end - 1])
+    lvl = depth_at(blank_comments(elem))
     for m in re.finditer(r'"package"\s*:\s*"', elem):
+        if lvl[m.start()] != 1:  # only the element's own package key counts
+            continue
         k = m.end() - 1
         end = quoted_end(elem, k)
         if end is not None and plugin_ref(elem[k + 1:end - 1]):
@@ -532,12 +540,18 @@ def remove_span(text, start, end):
     # Nothing but the closing bracket follows, so this was the last entry and the
     # comma before it is now a trailing comma.
     k = line_start if alone else start
-    while k > 0 and text[k - 1] in ws:
+    spans = comment_ranges(text)
+    while k > 0 and (text[k - 1] in ws or in_comment(spans, k - 1)):
         k -= 1
-    tail = line_end if alone else end
+    if alone:
+        # The element owns its line: drop the line and its terminator. With a comma
+        # before it, drop that too but keep any comment in between.
+        if k > 0 and text[k - 1] == ",":
+            return text[:k - 1] + text[k:line_start] + text[line_end + 1:]
+        return text[:line_start] + text[line_end + 1:]
     if k > 0 and text[k - 1] == ",":
-        return collapse(text[:k - 1], text[tail:])
-    return collapse(text[:line_start if alone else start], text[tail:])
+        return collapse(text[:k - 1], text[end:])
+    return collapse(text[:start], text[end:])
 
 
 def strip_plugins(text):
@@ -601,6 +615,11 @@ def strip_entry(text):
             return remove_span(text, i, end)
         return None
     if text[j] in (",", "]", "}") or text[j] in ws:
+        k = i
+        while k > 0 and text[k - 1] in ws:
+            k -= 1
+        if k > 0 and text[k - 1] == ":":  # a string value, not an array element
+            return None
         return remove_span(text, i, i + len(key))
     return None
 
@@ -635,7 +654,7 @@ def read_utf8(path):
     code page on Windows) or has gone away. Callers skip such files by hand
     rather than crash the whole uninstall halfway through."""
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8", newline="") as fh:
             return fh.read()
     except (OSError, UnicodeDecodeError):
         return None
@@ -676,9 +695,9 @@ def edit_config(path, apply):
     if apply:
         backup = path + ".uninstall-backup"
         if not os.path.exists(backup):
-            with open(backup, "w", encoding="utf-8") as fh:
+            with open(backup, "w", encoding="utf-8", newline="") as fh:
                 fh.write(text)
-        with open(path, "w", encoding="utf-8") as fh:
+        with open(path, "w", encoding="utf-8", newline="") as fh:
             fh.write(new)
         print("    wrote %s (backup %s)" % (path, backup))
 
