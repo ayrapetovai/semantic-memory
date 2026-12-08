@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {
+  WRITE_TOOLS,
   bulletText,
   driftKey,
   editedPaths,
@@ -73,7 +74,7 @@ test("editedPaths reads edit/write paths and relativizes absolutes", () => {
   assert.deepEqual(editedPaths("edit", { filePath: "/elsewhere/a.py" }, "/proj"), ["/elsewhere/a.py"])
 })
 
-test("editedPaths parses apply_patch headers: multi-file, rename, dedup", () => {
+test("editedPaths parses patch/apply_patch headers: multi-file, rename, dedup", () => {
   const patch = [
     "*** Begin Patch",
     "*** Update File: src/a.py",
@@ -96,6 +97,15 @@ test("editedPaths parses apply_patch headers: multi-file, rename, dedup", () => 
   )
   assert.deepEqual(editedPaths("apply_patch", { patchText: "nonsense" }), [])
   assert.deepEqual(editedPaths("apply_patch", {}), [])
+  // OpenCode v2.4.4 renamed apply_patch to `patch`; same patchText schema and
+  // header grammar, so both names must parse identically and both stay listed.
+  assert.deepEqual(
+    editedPaths("patch", { patchText: patch }),
+    ["src/a.py", "src/b2.py", "src/c.py", "src/d.py"],
+  )
+  assert.deepEqual(editedPaths("patch", { patchText: "nonsense" }), [])
+  assert.deepEqual(editedPaths("patch", {}), [])
+  assert.ok(WRITE_TOOLS.includes("patch") && WRITE_TOOLS.includes("apply_patch"))
 })
 
 test("formatDriftAlert carries the decisions and the boundary", () => {

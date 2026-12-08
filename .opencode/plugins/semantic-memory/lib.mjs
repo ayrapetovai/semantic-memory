@@ -2,7 +2,7 @@
 // Kept as .mjs so Node's built-in test runner can import them without a TS loader.
 
 export const TOPIC_RE = /^[A-Za-z0-9_-]+$/
-export const WRITE_TOOLS = ["edit", "write", "apply_patch"]
+export const WRITE_TOOLS = ["edit", "write", "apply_patch", "patch"]
 export const DISTILL_PROMPT =
   "From the dialogue fragment extract 0-3 facts for the long-term memory of the " +
   "project: decisions, agreements, parameters, constraints. Answer with JSON only, " +
@@ -130,10 +130,10 @@ function relativize(p, projectDir) {
  * unparseable patch). edit/write carry `filePath` in the shipped schema (described
  * absolute; a newer core variant uses `path`, hence the defensive fallbacks) — an
  * absolute path is relativized against the session's project directory, because
- * the index and decisions_for work project-relative. apply_patch headers are
- * already project-relative; `*** Move to:` renames alert on the post-rename path.
- * Downstream caps still apply: the bridge checks at most 10 paths, the alert at
- * most 3 files.
+ * the index and decisions_for work project-relative. patch/apply_patch headers
+ * are already project-relative; `*** Move to:` renames alert on the post-rename
+ * path. Downstream caps still apply: the bridge checks at most 10 paths, the
+ * alert at most 3 files.
  */
 export function editedPaths(toolName, input, projectDir) {
   const inp = input && typeof input === "object" ? input : {}
@@ -142,7 +142,9 @@ export function editedPaths(toolName, input, projectDir) {
     if (typeof raw !== "string" || !raw.trim()) return []
     return [relativize(raw.trim(), projectDir)]
   }
-  if (toolName === "apply_patch") {
+  // "patch" is the tool name since OpenCode v2.4.4 renamed apply_patch; the
+  // schema (patchText) and the header grammar are unchanged, both names parse.
+  if (toolName === "apply_patch" || toolName === "patch") {
     const text = typeof inp.patchText === "string" ? inp.patchText : ""
     const out = []
     const seen = new Set()

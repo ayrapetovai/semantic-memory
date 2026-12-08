@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Recognize the `patch` tool (OpenCode v2.4.4 renamed `apply_patch`)**:
+  `WRITE_TOOLS`/`reindexTools` now list `patch` next to `apply_patch` and
+  `editedPaths` parses `patchText` for both names (schema and `*** … File:`
+  grammar unchanged), so a `patch` call reindexes and drift-alerts like any
+  other write tool. The core exposes `patch` only for GPT-family model ids
+  and hides it otherwise (edit/write then), which is why the tool was absent
+  from non-GPT sessions; verified live on v2.4.4 by aliasing the local
+  backend under a `gpt-` model id — the event carries `tool: "patch"` with
+  input `{patchText}` and the alert queued as designed. Edit/write input now
+  arrives as `path` (the existing `filePath ?? path ?? file_path` fallback
+  already covered it, live-confirmed). Plugin tests 23/23 on node 20 and 22.
 - **Drift alerts on edit (P5)**: after `edit` / `write` / `apply_patch`, the
   plugin asks the bridge which recorded decisions govern the edited files and
   nudges when they do. New batch bridge command `decisions_for` (a `paths`

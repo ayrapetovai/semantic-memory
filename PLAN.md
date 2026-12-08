@@ -612,3 +612,12 @@ the `editedPaths` fallback chain covers the latter, but `WRITE_TOOLS`/
 neither reindex nor drift. The fixture agent did not expose the tool (the
 model truthfully reported its absence and used `edit`), so the live event
 shape is unverified; the gap predates P5. Follow-up needs its own pass.
+
+Follow-up pass (2026-12-08 — done): `WRITE_TOOLS` and `editedPaths` accept
+both names; live-verified on v2.4.4 by aliasing the local backend under a
+`gpt-` model id — the exposure predicate keys on the model id (the core hides
+`patch` for non-GPT-family models and hides `edit`/`write` for GPT-family
+ones) and the backend ignores the requested name, so the alias forces
+exposure. The live event carries `tool: "patch"` with input exactly
+`{patchText}`, and the alert queued as designed; edit/write input arrives as
+`path` (fallback already covered it). See CHANGELOG and `memory/plugin.md`.

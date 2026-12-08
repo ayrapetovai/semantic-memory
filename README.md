@@ -318,7 +318,8 @@ does not touch the MCP tools — it adds injection and optional capture:
 - `session.execution.succeeded` — end of a turn: LLM distillation into facts is
   **off** by default because it resends the session context without `options.model`.
 - `compaction` hook — state extraction is likewise opt-in via `distill: true`.
-- `tool.execute.after` — after `edit` / `write` / `apply_patch` calls reindex, so the
+- `tool.execute.after` — after `edit` / `write` / `patch` (or the older
+  `apply_patch`) calls reindex, so the
   code index stays fresh inside the turn; then (unless `driftAlerts: false`) asks the
   bridge which recorded decisions govern the edited files and, when any do, queues a
   bounded `<drift-alert>` nudge for the next `context` hook — at most 3 files × 3
@@ -372,7 +373,7 @@ the defaults):
         "recallK": 5,
         "chatTopic": "chat",
         "stateTopic": "state",
-        "reindexTools": ["edit", "write", "apply_patch"],
+        "reindexTools": ["edit", "write", "apply_patch", "patch"],
         "driftAlerts": true,
         "driftDedup": "turn"
       }
@@ -394,7 +395,7 @@ request so a dead bridge never hangs a hook.
 `recallK` (default 5, clamped to 1–10) caps the facts recalled for one user prompt.
 `chatTopic` (default `chat`) and `stateTopic` (default `state`) name the topics
 written by capture and compaction distillation; names must match the topic regex.
-`reindexTools` (default `edit`, `write`, `apply_patch`) lists the tools whose
+`reindexTools` (default `edit`, `write`, `apply_patch`, `patch`) lists the tools whose
 completion triggers a code reindex. `driftAlerts` (default `true`) enables the
 drift nudge: after a write-tool call, the edited paths go to one batch
 `decisions_for` query and the governed decisions ride into the next context as a
