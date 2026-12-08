@@ -1,11 +1,11 @@
 # Semantic-memory MCP — plan
 
-## Gate fix: the node plugin test (decided 2026-12-07 — implementation pending)
+## Gate fix: the node plugin test (decided 2026-12-07 — implemented 2026-12-08)
 
 > Accepted by the user 2026-12-07: the project does not need nodejs locally;
-> CI keeps the guarantee; the broken test gets a one-line fix. **No code has
-> changed yet** — this section records the decision; implementation is step 0
-> of the P5 implementation order below.
+> CI keeps the guarantee; the broken test gets a one-line fix. Implemented
+> 2026-12-08 as step 0 (execution note at the end of this section): no
+> product code changed — only the test harness, the local runner, and records.
 
 ### The finding
 
@@ -84,6 +84,20 @@ skipped, which is how a broken test survived two weeks.
 - Records owed gains a CHANGELOG bullet and a `memory/plugin.md` fact (the
   finding, the decision, the broken-since-birth detail). README needs no
   change — the gate lives only in PLAN.md and CI (verified 2026-12-07).
+
+### Execution note (2026-12-08)
+
+Step 0 landed: the one-line fake-clock fix (`bridges.test.mjs` keeps `every`
+when rescheduling — 18/18 verified with throwaway runtimes v20.19.0 and
+v22.12.0) and the conditional runner `tests/plugin/run.sh` (node →
+`node --test tests/plugin/*.test.mjs`; bun → `bun test`; else a loud
+`SKIP (no JS runtime; CI enforces)`, exit 0 — all three paths verified).
+One finding beyond the plan: the CI command `node --test tests/plugin`
+scans the directory fine on node 20 but treats it as a module on node 22+,
+so the runner uses the file-glob form, which runs on both; CI's job and
+command are unchanged (node 20 is the guarantee, verified 18/18). CHANGELOG
+Unreleased bullet + the `memory/plugin.md` fact recorded; README unchanged
+(verified above).
 
 ## P5 — drift alerts on edit (planned 2026-12-07)
 
@@ -450,6 +464,7 @@ implementation. Evidence and consequences:
 0. **Gate fix** (section above; independent of P5) — the one-line fake-clock
    fix in `tests/plugin/bridges.test.mjs` + the conditional local runner (loud
    `SKIP` when no JS runtime). Lands first so P5's gates run honestly.
+   **Done 2026-12-08** — see the gate-fix execution note.
 1. **P5.1** — bridge `decisions_for` command + handler + in-process unit test +
    subprocess smoke → gates.
 2. **P5.2** — `lib.mjs` helpers (`editedPaths`, `formatDriftAlert`, `driftKey`) +
@@ -476,7 +491,7 @@ from the design.)*
 .venv/bin/python bench/usefulness_stale.py                      # T4 driver, must print PASS
 # plugin tests via the gate-fix conditional runner (node/bun if present, loud
 # SKIP otherwise); CI's plugin job remains the guarantee
-node --test tests/plugin
+tests/plugin/run.sh
 ```
 
 - No MCP-surface/ranking change → a full usefulness re-run is **not required**
@@ -485,9 +500,9 @@ node --test tests/plugin
   relevant verification. Baselines to hold: ruff clean; 240+ unit OK (plus the
   new `decisions_for` bridge test); bench facts 0.875/0.875/0.875, decisions 1.0/1.0 (mrr
   0.833), code 1.0/1.0/0.972; fallback sim 30 skips (29 core + the Windows-only
-  uninstall test); plugin tests green (today
-  17/18 — the pre-existing sweep failure step 0 repairs; see the gate-fix
-  section).
+  uninstall test); plugin tests green (18/18 as of the 2026-12-08 gate-fix
+  step 0; the pre-existing sweep failure it repaired is documented in the
+  gate-fix section).
 - Manual end-to-end (once): attach the plugin to a fixture root with a governed
   file, edit it, confirm the `<drift-alert>` block appears on the next turn; edit
   an ungoverned file, confirm silence; edit the governed file twice within one
@@ -517,10 +532,12 @@ node --test tests/plugin
 - Gate fix (step 0): CHANGELOG (Unreleased) bullet + a `memory/plugin.md`
   fact — the finding, the decision (no local nodejs; CI enforces; conditional
   local gate), and the broken-since-birth detail (`3563f01`, `8d36667`).
+  **Done 2026-12-08** — see the gate-fix execution note.
 
 ### Starting state
 
 Working tree clean at `8a4c84b` (memory/ tracking shipped 2026-12-07); `main`
 is 6 ahead of `origin/main`, intentionally unpushed. The gate-fix section above
-records the node plugin-test finding; its fix is step 0 of the implementation
-order. Baselines per the gates above.
+records the node plugin-test finding; its fix landed 2026-12-08 as step 0 of
+the implementation order (execution note in the gate-fix section). Baselines
+per the gates above.

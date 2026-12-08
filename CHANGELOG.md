@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **Plugin test gate: the fake-clock fix + a loud conditional runner**:
+  `tests/plugin/bridges.test.mjs`'s fake clock dropped `every` when
+  rescheduling an interval, so every interval fired exactly twice and died —
+  the periodic sweep never re-fired and "the periodic sweep drops idle
+  bridges" failed deterministically. Broken since birth (test + harness born
+  in `3563f01`, 2026-11-23; the CI `plugin` job added in `8d36667` has faced
+  it ever since) and invisible locally because the gate silently skipped —
+  dev machines need no JS runtime (OpenCode embeds Bun). The one-line fix
+  keeps `every` on reschedule: 18/18 on node v20.19.0 and v22.12.0. New
+  `tests/plugin/run.sh` gates locally: node → `node --test` (explicit test
+  files — `node --test <dir>` scans fine on 20 but treats the dir as a module
+  on 22+), else bun → `bun test`, else a visible `SKIP (no JS runtime; CI
+  enforces)`. CI's `plugin` job is unchanged and remains the guarantee.
 - **`uninstall.py` — the cross-platform uninstaller**: a pure-stdlib Python
   port of the old `uninstall.sh` with the same flags and the same
   dry-run-by-default plan, so Windows no longer needs the manual steps the

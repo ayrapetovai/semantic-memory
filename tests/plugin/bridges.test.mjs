@@ -33,7 +33,7 @@ function fakeClock(start = 1000) {
         if (!due.length) break
         for (const [id, job] of due) {
           now = job.at
-          if (job.every) jobs.set(id, { fn: job.fn, at: job.at + job.every })
+          if (job.every) jobs.set(id, { fn: job.fn, at: job.at + job.every, every: job.every })
           else jobs.delete(id)
           job.fn()
         }
