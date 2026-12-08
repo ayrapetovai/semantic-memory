@@ -30,7 +30,8 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
     MiniLM vectors, merged by rank; the vector branch runs only when exact tokens
     cannot fill the answer, and `fast` mode skips it entirely;
   - `mcp_server.py` — MCP server on stdio, 20 tools, no external dependencies;
-  - `bridge.py` — NDJSON bridge for the plugin (`recall` / `add` / `reindex` / `lint` / `stats`);
+  - `bridge.py` — NDJSON bridge for the plugin (`recall` / `add` / `reindex` /
+    `decisions_for` / `lint` / `stats`);
   - `cli.py` — the same functionality from the command line;
   - `gc.py` — removes orphaned per-root index databases from the cache.
 - `init.py` — venv, packages, model cache, index build, plugin delivery into the code root.
@@ -318,7 +319,10 @@ does not touch the MCP tools — it adds injection and optional capture:
   **off** by default because it resends the session context without `options.model`.
 - `compaction` hook — state extraction is likewise opt-in via `distill: true`.
 - `tool.execute.after` — after `edit` / `write` / `apply_patch` calls reindex, so the
-  code index stays fresh inside the turn.
+  code index stays fresh inside the turn; then (unless `driftAlerts: false`) asks the
+  bridge which recorded decisions govern the edited files and, when any do, queues a
+  bounded `<drift-alert>` nudge for the next `context` hook — at most 3 files × 3
+  decisions, deduped per window, one-shot, never a block.
 
 **Upgrade note (0.2.0):** `captureChat` and `distill` now default to `false` (they
 were `true`). Set both to `true` explicitly to restore the old behavior. `inject`
@@ -368,7 +372,9 @@ the defaults):
         "recallK": 5,
         "chatTopic": "chat",
         "stateTopic": "state",
-        "reindexTools": ["edit", "write", "apply_patch"]
+        "reindexTools": ["edit", "write", "apply_patch"],
+        "driftAlerts": true,
+        "driftDedup": "turn"
       }
     }
   ]
@@ -389,7 +395,13 @@ request so a dead bridge never hangs a hook.
 `chatTopic` (default `chat`) and `stateTopic` (default `state`) name the topics
 written by capture and compaction distillation; names must match the topic regex.
 `reindexTools` (default `edit`, `write`, `apply_patch`) lists the tools whose
-completion triggers a code reindex.
+completion triggers a code reindex. `driftAlerts` (default `true`) enables the
+drift nudge: after a write-tool call, the edited paths go to one batch
+`decisions_for` query and the governed decisions ride into the next context as a
+`<drift-alert>` block. `driftDedup` (default `"turn"`; `"session"`, `"turn"` or
+`"edit"`, unknown values fall back to `"turn"`) picks the dedup window: the same
+file+decision nudges at most once per turn, per session, or — with `"edit"` — on
+every edit call.
 
 **Privacy:** with the defaults, the plugin writes nothing: recall is read-only and
 `memory/*.md` is the project's source-of-truth file. Track it if you want decisions

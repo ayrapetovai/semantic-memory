@@ -85,6 +85,23 @@ def main():
         assert forced["ok"] and forced["files"] >= 1, forced
         assert any("cache.py" in p for p in forced["changed"]), forced
 
+        # P5.1: the plugin's drift-alert query — batch governance, path route
+        # only; a file named in a memory bullet is governed, silence otherwise.
+        with open(os.path.join(TMP, "memory", "api.md"), "w", encoding="utf-8") as f:
+            f.write("# api\n\n## Decision stream\n\n"
+                    "- (2026-12-08) build_cache in src/app.py returns a plain dict; keep it that way.\n")
+        dec = send(proc, {"id": 9, "cmd": "decisions_for", "paths": ["src/app.py", "src/nope.py"]})
+        assert dec["ok"] and dec["id"] == 9, dec
+        assert dec["checked"] == 2, dec
+        assert [r["path"] for r in dec["results"]] == ["src/app.py"], dec
+        hit = dec["results"][0]["hits"][0]
+        assert hit["topic"] == "api" and hit["via"] in ("link", "mention"), dec
+        many = send(proc, {"id": 10, "cmd": "decisions_for",
+                           "paths": ["f%d.py" % i for i in range(12)]})
+        assert many["ok"] and many["checked"] == 10 and many["results"] == [], many
+        empty = send(proc, {"id": 11, "cmd": "decisions_for", "paths": []})
+        assert empty["ok"] and empty["results"] == [] and empty["checked"] == 0, empty
+
         bad = send(proc, {"id": 7, "cmd": "unknown"})
         assert not bad["ok"] and bad["id"] == 7, bad
         proc.stdin.write("this is not json\n")

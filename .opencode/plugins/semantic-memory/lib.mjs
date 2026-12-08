@@ -108,3 +108,113 @@ export function redact(text) {
   }
   return { text: out, count }
 }
+
+// ---- P5: drift alerts on edit ------------------------------------------------
+
+const ABS_PATH_RE = /^(\/|[A-Za-z]:[\\/])/
+
+/** Absolute → project-relative under projectDir; anything else passes through. */
+function relativize(p, projectDir) {
+  if (!ABS_PATH_RE.test(p)) return p
+  if (!projectDir) return p
+  const dir = String(projectDir).replace(/\\/g, "/").replace(/\/+$/, "")
+  const file = p.replace(/\\/g, "/")
+  if (dir && file.toLowerCase().startsWith(dir.toLowerCase() + "/")) {
+    return file.slice(dir.length + 1)
+  }
+  return p
+}
+
+/**
+ * Project-relative paths a write-tool call touched ([] for any other tool or an
+ * unparseable patch). edit/write carry `filePath` in the shipped schema (described
+ * absolute; a newer core variant uses `path`, hence the defensive fallbacks) — an
+ * absolute path is relativized against the session's project directory, because
+ * the index and decisions_for work project-relative. apply_patch headers are
+ * already project-relative; `*** Move to:` renames alert on the post-rename path.
+ * Downstream caps still apply: the bridge checks at most 10 paths, the alert at
+ * most 3 files.
+ */
+export function editedPaths(toolName, input, projectDir) {
+  const inp = input && typeof input === "object" ? input : {}
+  if (toolName === "edit" || toolName === "write") {
+    const raw = inp.filePath ?? inp.path ?? inp.file_path
+    if (typeof raw !== "string" || !raw.trim()) return []
+    return [relativize(raw.trim(), projectDir)]
+  }
+  if (toolName === "apply_patch") {
+    const text = typeof inp.patchText === "string" ? inp.patchText : ""
+    const out = []
+    const seen = new Set()
+    let pending = null
+    const flush = () => {
+      if (pending && !seen.has(pending)) {
+        seen.add(pending)
+        out.push(pending)
+      }
+      pending = null
+    }
+    for (const line of text.split("\n")) {
+      let m = line.match(/^\*\*\* (?:Update|Add|Delete) File: (.+)$/)
+      if (m) {
+        flush()
+        pending = m[1].trim()
+        continue
+      }
+      m = line.match(/^\*\*\* Move to: (.+)$/)
+      if (m && pending) {
+        pending = m[1].trim() // a rename alerts on the post-rename path
+        continue
+      }
+      if (line.startsWith("*** ") || line.startsWith("@@")) flush()
+    }
+    flush()
+    return out
+  }
+  return []
+}
+
+/**
+ * The `<drift-alert>` block: bounded (≤ 3 files × ≤ 3 decisions, ~200-char
+ * bullets), nudge-only, carrying its own boundary. `results` is the bridge
+ * `decisions_for` response's results list; empty string when nothing is governed.
+ */
+export function formatDriftAlert(results, opts) {
+  const maxFiles = opts?.maxFiles ?? 3
+  const maxDecisions = opts?.maxDecisions ?? 3
+  const list = (results || [])
+    .filter((r) => r && r.path && ((r.total || 0) > 0 || (r.hits || []).length))
+    .slice(0, maxFiles)
+  if (!list.length) return ""
+  const lines = []
+  for (const r of list) {
+    for (const h of (r.hits || []).slice(0, maxDecisions)) {
+      const text = String(h?.text ?? "").replace(/\s+/g, " ").trim()
+      const cut = text.length > 200 ? `${text.slice(0, 197)}...` : text
+      lines.push(`- ${r.path} — #${h?.topic}:${h?.num} (${h?.via || "?"}): ${cut}`)
+    }
+  }
+  const quoted = list.map((r) => JSON.stringify(r.path)).join(", ")
+  const tail =
+    list.length === 1
+      ? `Full picture: decisions_for(path=${JSON.stringify(list[0].path)}) or review_brief(paths=[${JSON.stringify(list[0].path)}]).`
+      : `Full picture: review_brief(paths=[${quoted}]) or decisions_for per file.`
+  return (
+    "<drift-alert>\n" +
+    "Your edit touched governed code. Recorded decisions for the file(s) you changed — check your edit honors them:\n" +
+    lines.join("\n") +
+    "\nThis is a nudge, not a block. Superseded/archived decisions never govern.\n" +
+    tail +
+    "\n</drift-alert>"
+  )
+}
+
+/**
+ * The dedup key for one file+decision. Folding the window scope into the key is
+ * what makes each `driftDedup` value behave differently (P5.3): the sessionID
+ * for `session`, the per-turn scope for `turn`, the callID for `edit` (which
+ * skips dedup entirely).
+ */
+export function driftKey(window, scope, filePath, topic, num) {
+  return [window, scope, filePath, `${topic}:${num}`].join("\u0000")
+}

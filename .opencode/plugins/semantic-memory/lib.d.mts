@@ -17,3 +17,29 @@ export function messageText(msg: any): string
 export function transcript(messages: any[]): string
 export function parseFacts(raw: string, fallbackTopic: string): MemoryFactLike[]
 export function redact(text: string): { text: string; count: number }
+
+export interface DriftHitLike {
+  topic: string
+  num: number
+  text?: string
+  via?: string
+}
+
+export interface DriftResultLike {
+  path: string
+  total?: number
+  hits?: DriftHitLike[]
+}
+
+export function editedPaths(toolName: string, input: any, projectDir?: string): string[]
+export function formatDriftAlert(
+  results: DriftResultLike[],
+  opts?: { maxFiles?: number; maxDecisions?: number },
+): string
+export function driftKey(
+  window: string,
+  scope: string | number,
+  filePath: string,
+  topic: string | number,
+  num: number | string,
+): string

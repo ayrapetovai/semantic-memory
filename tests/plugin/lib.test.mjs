@@ -2,6 +2,9 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import {
   bulletText,
+  driftKey,
+  editedPaths,
+  formatDriftAlert,
   formatMemory,
   isEcho,
   norm,
@@ -57,4 +60,89 @@ test("transcript keeps the last user/assistant texts", () => {
   ])
   assert.match(text, /user: old/)
   assert.match(text, /assistant: answer/)
+})
+
+test("editedPaths reads edit/write paths and relativizes absolutes", () => {
+  assert.deepEqual(editedPaths("edit", { filePath: "/proj/src/app.py" }, "/proj"), ["src/app.py"])
+  assert.deepEqual(editedPaths("write", { path: "src/rel.py" }, "/proj"), ["src/rel.py"])
+  assert.deepEqual(editedPaths("write", { file_path: "/proj/x.py" }, "/proj"), ["x.py"])
+  assert.deepEqual(editedPaths("edit", {}), [])
+  assert.deepEqual(editedPaths("edit", { filePath: "  " }, "/proj"), [])
+  assert.deepEqual(editedPaths("recall", { filePath: "/proj/a.py" }, "/proj"), [])
+  // an absolute path outside the project stays as it is — the bridge normalizes
+  assert.deepEqual(editedPaths("edit", { filePath: "/elsewhere/a.py" }, "/proj"), ["/elsewhere/a.py"])
+})
+
+test("editedPaths parses apply_patch headers: multi-file, rename, dedup", () => {
+  const patch = [
+    "*** Begin Patch",
+    "*** Update File: src/a.py",
+    "@@",
+    "-old",
+    "+new",
+    "*** Update File: src/b.py",
+    "*** Move to: src/b2.py",
+    "@@",
+    "-x",
+    "*** Add File: src/c.py",
+    "+content",
+    "*** Delete File: src/d.py",
+    "*** Delete File: src/d.py",
+    "*** End Patch",
+  ].join("\n")
+  assert.deepEqual(
+    editedPaths("apply_patch", { patchText: patch }),
+    ["src/a.py", "src/b2.py", "src/c.py", "src/d.py"],
+  )
+  assert.deepEqual(editedPaths("apply_patch", { patchText: "nonsense" }), [])
+  assert.deepEqual(editedPaths("apply_patch", {}), [])
+})
+
+test("formatDriftAlert carries the decisions and the boundary", () => {
+  const results = [{
+    path: "src/retry.py",
+    total: 1,
+    hits: [{
+      topic: "decisions", num: 3, via: "link",
+      text: "Retry with exponential backoff (base 1s, cap 30s, jitter); never a fixed sleep.",
+    }],
+  }]
+  const block = formatDriftAlert(results)
+  assert.match(block, /^<drift-alert>\n/)
+  assert.match(block, /- src\/retry\.py — #decisions:3 \(link\): Retry with exponential backoff/)
+  assert.match(block, /nudge, not a block/)
+  assert.match(block, /decisions_for\(path="src\/retry\.py"\)/)
+  assert.match(block, /\n<\/drift-alert>$/)
+  assert.equal(formatDriftAlert([]), "")
+  assert.equal(formatDriftAlert([{ path: "a.py", total: 0, hits: [] }]), "")
+})
+
+test("formatDriftAlert caps at 3 files and 3 decisions and truncates text", () => {
+  const results = []
+  for (let i = 0; i < 5; i++) {
+    results.push({
+      path: `f${i}.py`,
+      total: 5,
+      hits: Array.from({ length: 5 }, (_, j) => ({ topic: "t", num: j, via: "mention", text: `d${j}` })),
+    })
+  }
+  const block = formatDriftAlert(results)
+  assert.equal((block.match(/^- /gm) || []).length, 9) // 3 files × 3 decisions
+  assert.ok(!block.includes("f3.py"))
+  const long = formatDriftAlert([{
+    path: "a.py", total: 1,
+    hits: [{ topic: "t", num: 1, via: "link", text: "x".repeat(300) }],
+  }])
+  assert.ok(long.includes(`${"x".repeat(197)}...`))
+  assert.ok(!long.includes("x".repeat(201)))
+})
+
+test("driftKey folds window and scope so each dedup window behaves differently", () => {
+  const key = driftKey("turn", "s1#2", "src/a.py", "decisions", 3)
+  assert.equal(key, driftKey("turn", "s1#2", "src/a.py", "decisions", 3))
+  assert.notEqual(key, driftKey("session", "s1#2", "src/a.py", "decisions", 3))
+  assert.notEqual(key, driftKey("turn", "s1#3", "src/a.py", "decisions", 3))
+  assert.notEqual(key, driftKey("turn", "s1#2", "src/b.py", "decisions", 3))
+  assert.notEqual(key, driftKey("turn", "s1#2", "src/a.py", "decisions", 4))
+  assert.ok(key.includes("\u0000"))
 })

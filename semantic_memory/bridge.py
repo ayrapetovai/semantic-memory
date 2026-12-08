@@ -7,6 +7,7 @@ Requests:
    "excludeTopics": ["chat"], "minSim": 0.45}
   {"cmd": "add", "text": "...", "topic": "...", "force": false}
   {"cmd": "reindex", "path": "...", "force": false}
+  {"cmd": "decisions_for", "paths": ["src/app.py", "..."]}
   {"cmd": "lint", "apply": false}
   {"cmd": "stats"}
 The id field (when supplied) comes back with the answer — the client matches lines.
@@ -22,6 +23,43 @@ import sys
 
 from . import codeindex, db, facts, search
 from .mcp_server import open_db, root
+
+# P5.1: the batch governance query mirrors the review caps — at most this many
+# files per call, at most this many decisions per file (mcp_server.REVIEW_MAX_PATHS
+# / REVIEW_DECISION_CAP).
+DECISIONS_FOR_MAX_PATHS = 10
+DECISIONS_FOR_HIT_CAP = 3
+
+
+def _norm_batch_path(p):
+    """The normalization search.decisions_for applies: / separators, no `./`
+    and no leading / (the plugin sends project-relative paths)."""
+    p = str(p).replace("\\", "/").strip()
+    return p[2:] if p.startswith("./") else p.lstrip("/")
+
+
+def _decisions_for_batch(con, req):
+    """P5.1: one batch query for all edited files — the plugin's drift alert.
+
+    Path route only (no symbol), so the code index is not a dependency; the
+    bridge opens the DB with scan_code=False for exactly this. A miss is a
+    signal, not an error (the P3.1 principle): ungoverned paths simply do not
+    appear in `results`, and `checked` reports how many paths were looked at.
+    """
+    raw = req.get("paths")
+    paths = []
+    for p in raw if isinstance(raw, list) else []:
+        p = _norm_batch_path(p)
+        if p and p not in paths:
+            paths.append(p)
+    paths = paths[:DECISIONS_FOR_MAX_PATHS]
+    results = []
+    for p in paths:
+        view = search.decisions_for(con, path=p, k=DECISIONS_FOR_HIT_CAP)
+        if view["total"] > 0:
+            results.append({"path": p, "total": view["total"],
+                            "hits": view["hits"]})
+    return {"results": results, "checked": len(paths)}
 
 
 def _stats(con):
@@ -66,6 +104,8 @@ def handle(req):
         return {**result, "facts": n, "changed": changed}
     if cmd == "reindex":
         return _reindex(con, req)
+    if cmd == "decisions_for":
+        return _decisions_for_batch(con, req)
     if cmd == "lint":
         return facts.lint(con, apply=bool(req.get("apply")))
     if cmd == "stats":

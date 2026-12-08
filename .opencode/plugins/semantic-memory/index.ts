@@ -8,6 +8,9 @@ import {
   TOPIC_RE,
   WRITE_TOOLS,
   bulletText,
+  driftKey,
+  editedPaths,
+  formatDriftAlert,
   formatMemory,
   isEcho,
   norm,
@@ -45,6 +48,10 @@ interface Options {
   inject?: boolean
   /** Write the user's turns into the chat topic. */
   captureChat?: boolean
+  /** Nudge when an edit touches governed code (default: true; false disables). */
+  driftAlerts?: boolean
+  /** Dedup window for drift alerts: "session" | "turn" | "edit" (default: "turn"). */
+  driftDedup?: "session" | "turn" | "edit"
   /** Log recall/inject/distill to server stderr (SEMANTIC_MEMORY_DEBUG=1). */
   debug?: boolean
   /** Write debug lines to this file too (the plugin's stderr is not visible to a shared server). */
@@ -127,6 +134,15 @@ export default Plugin.define({
     const chatTopic = options.chatTopic && TOPIC_RE.test(options.chatTopic) ? options.chatTopic : "chat"
     const stateTopic = options.stateTopic && TOPIC_RE.test(options.stateTopic) ? options.stateTopic : "state"
     const writeTools = options.reindexTools?.length ? options.reindexTools : WRITE_TOOLS
+    // P5: the drift alert defaults ON — it is bounded (3 files × 3 decisions),
+    // deduped and one-shot, and fires only when editing a file that actually has
+    // recorded decisions. distill/captureChat default off because they add cost
+    // and noise of opt-in value; the nudge is the opposite.
+    const driftAlerts = options.driftAlerts !== false
+    const driftDedup =
+      options.driftDedup === "session" || options.driftDedup === "edit"
+        ? options.driftDedup
+        : "turn"
 
     const debug = options.debug === true || process.env.SEMANTIC_MEMORY_DEBUG === "1"
     const log = (...args: unknown[]) => {
@@ -185,6 +201,85 @@ export default Plugin.define({
       }
       return true
     }
+    // P5: pending <drift-alert> blocks per session — a list, because parallel
+    // tool calls in one agent step must not overwrite each other — plus the
+    // dedup key set and the per-session turn counter the `turn` window scopes
+    // keys with (the prompt hook increments it once per user turn).
+    const driftQueue = new Map<string, string[]>()
+    const driftNotified = new Map<string, true>()
+    const driftTurns = new Map<string, number>()
+    function driftAdmit(key: string): boolean {
+      if (driftNotified.has(key)) return false
+      driftNotified.set(key, true)
+      if (driftNotified.size > 512) {
+        const oldest = driftNotified.keys().next().value
+        if (oldest !== undefined) driftNotified.delete(oldest)
+      }
+      return true
+    }
+    function driftTurn(sessionID: string): number {
+      const n = (driftTurns.get(sessionID) || 0) + 1
+      driftTurns.set(sessionID, n)
+      if (driftTurns.size > 512) {
+        const oldest = driftTurns.keys().next().value
+        if (oldest !== undefined) driftTurns.delete(oldest)
+      }
+      return n
+    }
+    /**
+     * P5: the drift alert. Edited path(s) → one batch decisions_for query → a
+     * bounded <drift-alert> block queued for the next context hook, deduped per
+     * file+decision within the configured window. Nudge only: a miss or a
+     * deduped hit is silence, never an error.
+     */
+    async function driftAfter(
+      event: any,
+      sessionID: string,
+      call: (cmd: string, args?: Record<string, unknown>) => Promise<any>,
+      toolName: string,
+    ) {
+      if (!sessionID) return
+      const dir = await directoryOf(ctx, sessionID, sessionDirs, event?.location?.directory)
+      if (!dir) return
+      const paths = editedPaths(toolName, event.input ?? event.args, dir)
+      if (!paths.length) return
+      const view = await call("decisions_for", { paths })
+      const results = (view?.results || []).filter(
+        (r: any) => r && r.path && ((r.total || 0) > 0 || (r.hits || []).length > 0),
+      )
+      if (!results.length) {
+        log("drift: ungoverned", paths.length, "path(s)")
+        return
+      }
+      const scope =
+        driftDedup === "session"
+          ? sessionID
+          : driftDedup === "turn"
+            ? `${sessionID}#${driftTurns.get(sessionID) || 0}`
+            : String(event.id ?? "")
+      const fresh: any[] = []
+      for (const r of results) {
+        const hits = (r.hits || []).filter((h: any) => {
+          if (driftDedup === "edit") return true // no dedup: every edit nudges
+          return driftAdmit(driftKey(driftDedup, scope, r.path, String(h.topic), Number(h.num)))
+        })
+        if (hits.length) fresh.push({ ...r, hits })
+      }
+      if (!fresh.length) {
+        log("drift: deduped in window", driftDedup)
+        return
+      }
+      const block = formatDriftAlert(fresh)
+      if (!block) return
+      const queued = driftQueue.get(sessionID) || []
+      queued.push(block)
+      driftQueue.set(sessionID, queued)
+      if (driftQueue.size > 512) {
+        const oldest = driftQueue.keys().next().value
+        if (oldest !== undefined) driftQueue.delete(oldest)
+      }
+      log("drift alert queued for:", sessionID, fresh.map((r: any) => r.path))
+    }
     const controller = new AbortController()
 
     /** LLM extraction of facts from a dialogue fragment → memory/*.md of that project. */
@@ -213,6 +308,9 @@ export default Plugin.define({
         const sessionID = String(event.sessionID)
         const text = String(event.prompt?.text || "").trim()
         if (!text) return
+        // the `turn` dedup window scopes keys with this counter: one increment
+        // per user turn, so a later turn re-nudges (P5).
+        if (driftAlerts && driftDedup === "turn") driftTurn(sessionID)
         const call = await memoryFor(event, sessionID)
         if (!call) return
         log("prompt turn:", sessionID)
@@ -244,11 +342,19 @@ export default Plugin.define({
 
     // Memory note in system for every turn of the agent loop (including continuation).
     await ctx.session.hook("context", async (event: any) => {
-      log("context turn:", String(event.sessionID), "pending:", pending.size)
-      const facts = pending.get(String(event.sessionID))
-      if (!facts?.length) return
-      event.system.push({ type: "text", text: formatMemory(facts) })
-      log("inject → system:", facts.length)
+      const sessionID = String(event.sessionID)
+      log("context turn:", sessionID, "pending:", pending.size)
+      const facts = pending.get(sessionID)
+      if (facts?.length) {
+        event.system.push({ type: "text", text: formatMemory(facts) })
+        log("inject → system:", facts.length)
+      }
+      const queued = driftQueue.get(sessionID)
+      if (queued?.length) {
+        for (const block of queued) event.system.push({ type: "text", text: block })
+        driftQueue.delete(sessionID) // one-shot: injected once, then cleared
+        log("drift alert → system:", queued.length)
+      }
     })
 
     // Compaction: record the state before the transcript gets folded away.
@@ -284,14 +390,20 @@ export default Plugin.define({
       }
     })().catch((err) => console.error("[semantic-memory] event loop:", err))
 
-    // Reindex the code of the project the tool just edited.
+    // Reindex the code of the project the tool just edited, and — when the edit
+    // touched governed code — queue a drift-alert nudge for the next context hook.
     await ctx.tool.hook("execute.after", async (event: any) => {
       const name = String(event.tool || event.name || "")
       if (!writeTools.includes(name)) return
       if (event.status !== "completed") return
-      const call = await memoryFor(event, String(event.sessionID || ""))
+      const sessionID = String(event.sessionID || "")
+      const call = await memoryFor(event, sessionID)
       if (!call) return
       await call("reindex", {}).catch(() => {})
+      if (!driftAlerts) return
+      await driftAfter(event, sessionID, call, name).catch((err) =>
+        console.error("[semantic-memory] drift alert:", err),
+      )
     })
 
     return () => {

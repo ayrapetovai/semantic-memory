@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Drift alerts on edit (P5)**: after `edit` / `write` / `apply_patch`, the
+  plugin asks the bridge which recorded decisions govern the edited files and
+  nudges when they do. New batch bridge command `decisions_for` (a `paths`
+  list; ≤10 paths checked, ≤3 decisions per file; path route only, so it works
+  with `scan_code=False` — a miss is silence, not an error). The plugin queues
+  a bounded, one-shot `<drift-alert>` block for the next context hook: ≤3 files
+  × ≤3 decisions, ~200-char bullets, its own boundary, "a nudge, not a block".
+  Default **on** (`driftAlerts: false` opts out); dedup window `driftDedup`
+  `"session"` | `"turn"` | `"edit"` defaults to `"turn"` (unknown falls back),
+  via a 512-entry LRU key set. Multi-file `apply_patch` is in scope — all
+  headers parsed and deduped, `*** Move to:` renames alert on the post-rename
+  path — and absolute edit/write paths are relativized against the session's
+  project directory. Pure helpers (`editedPaths`, `formatDriftAlert`,
+  `driftKey`) live in `lib.mjs` with `lib.d.mts` declarations; the MCP tool
+  count stays 20. Tests: 4 in-process bridge cases (`BridgeDecisionsForTest`),
+  bridge smoke lines (governed hit, 12-path cap, empty paths), 5 plugin helper
+  tests — 248 unit OK, 23/23 plugin on node 20 and 22.
 - **Plugin test gate: the fake-clock fix + a loud conditional runner**:
   `tests/plugin/bridges.test.mjs`'s fake clock dropped `every` when
   rescheduling an interval, so every interval fired exactly twice and died —

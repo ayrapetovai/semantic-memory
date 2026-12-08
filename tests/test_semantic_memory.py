@@ -15,7 +15,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _TMP = tempfile.mkdtemp()
 os.environ["SEMANTIC_MEMORY_DB"] = os.path.join(_TMP, "index.db")
 
-from semantic_memory import codeindex, codeparse, config, db, embed, facts, mcp_server, search  # noqa: E402
+from semantic_memory import bridge, codeindex, codeparse, config, db, embed, facts, mcp_server, search  # noqa: E402
 
 SERVICE = '''"""Line search server."""
 import json
@@ -999,6 +999,87 @@ def notes():
             self.con, "decisions_for", {"symbol": "Nope.nope"}))
         # neither argument: say so
         self.assertIn("'path'", mcp_server.call_tool(self.con, "decisions_for", {}))
+
+
+class BridgeDecisionsForTest(unittest.TestCase):
+    """P5.1: the bridge's batch decisions_for command — the plugin's drift-alert
+    query: one call for all edited files, path route only (the bridge opens the
+    DB with scan_code=False), and a miss is silence, not an error."""
+
+    GOVERN = """# governance
+
+## Decision stream
+
+- (2026-12-01) Retry with exponential backoff (base 1s, cap 30s, jitter); never a fixed sleep; see src/retry.py.
+"""
+
+    RETRY = '''"""Retry helper."""
+
+
+def call_with_retry(fn):
+    """Call fn, retrying with exponential backoff on failure."""
+    raise NotImplementedError
+'''
+
+    def setUp(self):
+        self._memory = config.MEMORY_DIR
+        self._db = config.DB
+        self._cwd = os.getcwd()
+        self.dir = tempfile.mkdtemp()
+        # handle() resolves the index through open_db: root() is the process
+        # cwd and config.DB names the index file, so both are fixture-scoped.
+        os.chdir(self.dir)
+        config.DB = os.path.join(self.dir, "index.db")
+        config.MEMORY_DIR = os.path.join(self.dir, "memory")
+        os.makedirs(config.MEMORY_DIR)
+        with open(os.path.join(config.MEMORY_DIR, "governance.md"), "w",
+                  encoding="utf-8") as f:
+            f.write(self.GOVERN)
+        path = os.path.join(self.dir, "src", "retry.py")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(self.RETRY)
+        con = db.connect(config.db_path(self.dir))
+        codeindex.index_root(con, self.dir)  # the path token must resolve
+        facts.rebuild_facts(con)
+        con.close()
+
+    def tearDown(self):
+        os.chdir(self._cwd)
+        config.MEMORY_DIR = self._memory
+        config.DB = self._db
+
+    def test_governed_path_returns_hits_ungoverned_is_silence(self):
+        out = bridge.handle({"cmd": "decisions_for",
+                             "paths": ["src/retry.py", "src/nope.py"]})
+        self.assertEqual(2, out["checked"])
+        self.assertEqual(["src/retry.py"], [r["path"] for r in out["results"]])
+        entry = out["results"][0]
+        self.assertGreaterEqual(entry["total"], 1)
+        self.assertLessEqual(len(entry["hits"]), bridge.DECISIONS_FOR_HIT_CAP)
+        hit = entry["hits"][0]
+        self.assertEqual("governance", hit["topic"])
+        self.assertIn(hit["via"], ("link", "mention"))
+        self.assertIn("exponential backoff", hit["text"])
+
+    def test_paths_are_normalized_and_deduped(self):
+        out = bridge.handle({"cmd": "decisions_for",
+                             "paths": ["./src/retry.py", "/src/retry.py",
+                                       "src/retry.py"]})
+        self.assertEqual(1, out["checked"])
+        self.assertEqual(["src/retry.py"], [r["path"] for r in out["results"]])
+
+    def test_twelve_paths_check_at_most_ten(self):
+        out = bridge.handle({"cmd": "decisions_for",
+                             "paths": ["f%d.py" % i for i in range(12)]})
+        self.assertEqual(bridge.DECISIONS_FOR_MAX_PATHS, out["checked"])
+        self.assertEqual([], out["results"])
+
+    def test_empty_and_malformed_paths_are_silence(self):
+        for req in ({"cmd": "decisions_for"},
+                    {"cmd": "decisions_for", "paths": []},
+                    {"cmd": "decisions_for", "paths": "src/retry.py"}):
+            self.assertEqual({"results": [], "checked": 0}, bridge.handle(req))
 
 
 class ReviewBriefTest(unittest.TestCase):

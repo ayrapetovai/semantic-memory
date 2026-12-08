@@ -99,7 +99,7 @@ command are unchanged (node 20 is the guarantee, verified 18/18). CHANGELOG
 Unreleased bullet + the `memory/plugin.md` fact recorded; README unchanged
 (verified above).
 
-## P5 — drift alerts on edit (planned 2026-12-07)
+## P5 — drift alerts on edit (planned 2026-12-07 — implemented 2026-12-08)
 
 > Supersedes the P3 and P4 plans, both complete and shipped. Their full text is
 > preserved in git history (`cce129d` plan → `e555f5f` P4.1 → `334531f` P4.2 →
@@ -541,3 +541,74 @@ is 6 ahead of `origin/main`, intentionally unpushed. The gate-fix section above
 records the node plugin-test finding; its fix landed 2026-12-08 as step 0 of
 the implementation order (execution note in the gate-fix section). Baselines
 per the gates above.
+
+### Execution note (2026-12-08)
+
+P5 shipped in one pass over the implementation order (steps 1–5). Landed:
+**P5.1** — bridge `decisions_for` batch command (`DECISIONS_FOR_MAX_PATHS` 10,
+`DECISIONS_FOR_HIT_CAP` 3, mirroring the review caps; paths normalized exactly
+like `search.decisions_for`; miss = silence, `checked` reports the post-cap
+count) + `BridgeDecisionsForTest` (4 in-process cases, the T11
+exponential-backoff/`src/retry.py` fixture) + the `tests/test_bridge.py`
+smoke lines. **P5.2** — `editedPaths`, `formatDriftAlert`, `driftKey` in
+`lib.mjs` (plus the private `relativize` helper — no `node:path`, lib.mjs
+stays pure) with `lib.d.mts` declarations and 5 `lib.test.mjs` cases.
+**P5.3** — `driftAlerts` (default ON) / `driftDedup` (default `"turn"`,
+unknown falls back) options; the existing `execute.after` hook extended with a
+sequential reindex → `driftAfter` (the plan's "can run alongside" is honored
+as sequential — reindex first keeps the index fresh, then one batch query);
+the `context` hook pushes every queued block after `<memory>` and deletes;
+the `prompt` hook increments the per-session turn counter (gated on
+`driftAlerts` + `turn`).
+
+Implementation-time decisions beyond the plan's letter (all recorded in
+`memory/plugin.md`): `formatDriftAlert` stays in `lib.mjs`, not the bridge
+(resolves P5.2's open input); the per-session stash is an **array** of blocks,
+not "the block" — parallel tool calls in one agent step each push, and the
+context hook drains all of them, so a concurrent stash cannot overwrite a
+queued nudge; drift dedup uses its own 512-entry LRU (`driftNotified`, the
+`admit` precedent) separate from the recall `admitted` set; an absolute path
+outside the project stays absolute and simply misses (caveat recorded).
+
+Gates at ship time: ruff clean; unit 248 OK (skipped=1 — 244 baseline + the
+4 new bridge cases); bridge smoke OK; bench 17 OK; no-embeddings fallback sim
+(`PYTHONPATH=/tmp/opencode/nots`) 248 OK (skipped=30 — the expected 29 core +
+the Windows-only uninstall test); T4 driver `verdict: PASS`; plugin tests
+23/23 on node v20.19.0 **and** v22.12.0 (18 baseline + 5 new). Records: README
+(bridge command list, `tool.execute.after` bullet, options block + paragraph),
+CHANGELOG Unreleased bullet, `memory/plugin.md` (path-capture strategy +
+caveat, implementation notes; the five locked-decision facts predate the
+code), `lib.d.mts`, this note. `memory/commit.md` already carries the
+2026-12-07 supersession of the local-only rule — nothing owed there. Tool
+count stays 20; no push (per the repo rhythm, unless asked).
+
+### Manual end-to-end (2026-12-08 — done)
+
+Run against OpenCode v2.4.4 with a fixture root (`memory/governance.md`
+governing `src/app.py` and `src/limits.py`, `src/plain.py` ungoverned), the
+plugin attached explicitly from a project config (options: `python`, `debug`,
+`logFile`, the window under test), driven through a persistent
+`opencode serve` + `opencode run --server --session` so several user turns
+share one plugin instance. Results — all green:
+
+- governed edit → `drift alert queued for: <sid> ["src/app.py"]` →
+  `drift alert → system: 1` (the block rides the next model call);
+- two edits in one turn (turn window) → one nudge +
+  `drift: deduped in window turn`;
+- second turn in the same process → re-nudge (the turn counter moved the
+  scope; the session-window server deduped the same sequence instead, and
+  `driftDedup:"edit"` nudged twice for the same turn — the cadence changes
+  per window exactly as designed);
+- ungoverned file → `drift: ungoverned 1 path(s)`, no queue;
+- `driftAlerts:false` → zero drift lines while recall/inject continue;
+- the model's own reply in the `edit`-window run referenced the governance
+  decision — the nudge reaches model behaviour, not just the logs.
+
+One finding, recorded in `memory/plugin.md` and **not** fixed here: v2.4.4
+renamed `apply_patch` to `patch` (migration message in the binary; input
+field still `patchText`) and edit/write now take `path` over `filePath` —
+the `editedPaths` fallback chain covers the latter, but `WRITE_TOOLS`/
+`reindexTools` still list `apply_patch`, so a `patch`-named call would trigger
+neither reindex nor drift. The fixture agent did not expose the tool (the
+model truthfully reported its absence and used `edit`), so the live event
+shape is unverified; the gap predates P5. Follow-up needs its own pass.
