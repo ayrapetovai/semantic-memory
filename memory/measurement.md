@@ -11,4 +11,4 @@
 - (2026-12-02) Head-to-head memory questions: semantic-memory finds answers 5/6 with natural wording; ripgrep finds 1/6 using the question words and 6/6 only with the exact stored term.
 - (2026-12-02) Recall floor: keep `MIN_VECTOR_SIM` at 0.45 and do not set a plugin `minSim` default.
 - (2026-12-02) Latency: warm MCP calls take roughly 8-24 ms; a fresh CLI process costs about 1 s because it reloads the embedding model. Use the MCP server or plugin for interactive work.
-- (2026-12-07) The no-embeddings fallback-sim gate works by putting a sitecustomize.py on PYTHONPATH that blocks the optional tree_sitter/fastembed imports, so tests needing them skip cleanly (baseline 29 skips) while everything else runs; the command is recorded in bench/usefulness.md's run-log gate lines.
+- (2026-12-07) The no-embeddings fallback-sim gate works by putting a sitecustomize.py on PYTHONPATH that blocks the optional tree_sitter/fastembed imports, so tests needing them skip cleanly (baseline 30 skips) while everything else runs; the command is recorded in bench/usefulness.md's run-log gate lines.
