@@ -26,9 +26,11 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
     a file is rebuilt only when its sha256 changes. Changed or deleted files are
     marked stale in search results with an actionable `index_rebuild` hint;
     `index_rebuild` accepts a file or directory;
-  - `search.py` — hybrid: SQLite FTS5 over tokens (including camelCase splitting) +
-    MiniLM vectors, merged by rank; the vector branch runs only when exact tokens
-    cannot fill the answer, and `fast` mode skips it entirely;
+  - `search.py` — hybrid: SQLite FTS5 over tokens (including camelCase
+    splitting; the fact table stems with porter, the symbol table stays
+    exact-token) + MiniLM vectors, merged by rank; the vector branch runs
+    only when exact tokens cannot fill the answer, and `fast` mode skips it
+    entirely;
   - `mcp_server.py` — MCP server on stdio, 20 tools, no external dependencies;
   - `bridge.py` — NDJSON bridge for the plugin (`recall` / `add` / `reindex` /
     `decisions_for` / `lint` / `stats`);
@@ -88,8 +90,8 @@ The honest comparison:
 | semantic-memory | yes (`memory/*.md`) | yes (`callers`/`refs`) | yes (`index_stats` + recall) | exact vector scan, bounded streaming over the cache budget |
 
 On the offline fixture (`python -m pytest bench/test_quality.py`) the measured gates
-are code recall@5 **1.00**, MRR **0.97**, facts precision@5 **0.875**,
-`decisions_for` recall/precision@5 **1.00**, nonsense queries **0** injected
+are code recall@5 **1.00**, MRR **0.97**, facts recall/precision@5 **1.00**
+(MRR **0.93**), `decisions_for` recall/precision@5 **1.00**, nonsense queries **0** injected
 facts and warm recall p95 **~7 ms**. Those numbers describe a
 17-symbol fixture, not a production monorepo: vector search is an exact NumPy
 scan (streamed in bounded chunks over the cache budget), and non-Python parsing
@@ -610,6 +612,16 @@ and are not indexed, so both hide them by default; `includeArchive` (CLI
 `#topic:archiveN` so ids of searchable bullets stay stable. A `facts_search` miss
 answers with the topics that exist and the call to try next instead of "No facts
 match the query."
+Fact queries stem on the fact side: `fact_fts` carries SQLite's porter
+tokenizer, so prose morphology matches ("floors" hits a fact about the
+"floor"), while `sym_fts` stays exact-token `unicode61` — code identifiers
+are fragment-split, and stemming them would merge distinct tokens with no
+documented benefit. A compound fact query ("Who calls X, and why Y?") splits
+on explicit markers (", and " / " and " / "; " / ", ") into at most three
+subqueries — only when every clause carries ≥2 content tokens after stopword
+filtering, so OOV questions never split — and the per-subquery rankings
+interleave round-robin within the caller's `k`, so each half gets a slot;
+single-clause queries take the untouched single-ranking path.
 `recall` answers "where is it and why did we decide this?" in one round trip:
 facts and code symbols are searched with the same query and returned as separate
 sections (`Facts:` / `Code:`; JSON keys `facts` / `code`), each with its own

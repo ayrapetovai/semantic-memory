@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **Fact-side FTS stemming + per-subquestion coverage (P7)**: `fact_fts`
+  switches to SQLite's porter tokenizer (`porter unicode61 remove_diacritics
+  2`), so prose questions match on morphology — "floors" hits a fact about
+  the "floor", and "secret"/"redaction" regain their bridge to
+  "secrets"/"redacted" (the Q-B trade-off the P3.1 run log named: the real
+  fix was FTS analysis, not stopword tuning). `sym_fts` stays exact-token
+  `unicode61`: code identifiers are already fragment-split, and every
+  documented loss was fact-side. `SCHEMA_VERSION` "1" → "2" — the existing
+  reset machinery is the whole migration (the index DB is disposable; facts
+  rebuild from the tracked `memory/*.md`), pinned by a v1→v2 test that
+  builds the old tokenizer string by hand. Compound fact queries ("Who
+  calls X, **and** why Y?") now split on explicit markers (", and " / " and "
+  / "; " / ", ") into at most three subqueries — but only when every clause
+  carries ≥2 content tokens after stopword filtering, so OOV questions never
+  split and the nonsense gate holds — and the per-subquery rankings merge
+  round-robin, deduped, capped at the caller's `k`: output size never grows,
+  each half of a compound question gets a slot, and the split is a
+  deterministic string heuristic with no model calls. Bench: facts
+  recall/precision@5 0.875 → **1.00**, MRR 0.927 (the documented delta
+  against the pre-P3.1 0.9375 is one rank swap — "memory directory follows
+  cwd" keeps recall but slips to rank 2 because `conventions:1` now stems
+  into the query legitimately); code and decisions numbers identical;
+  Mode B re-run **11/11** with T9's `#measurement:8` on the first facts call
+  (finding F5 resolved — the coverage guarantee is structural, not corpus
+  luck).
 - **Recognize the `patch` tool (OpenCode v2.4.4 renamed `apply_patch`)**:
   `WRITE_TOOLS`/`reindexTools` now list `patch` next to `apply_patch` and
   `editedPaths` parses `patchText` for both names (schema and `*** … File:`

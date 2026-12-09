@@ -263,6 +263,12 @@ every call (name + arguments) per task.
   `#measurement:8` at rank 2. Design direction for a future fix: per-subquestion
   coverage in recall/batch — one ranking cannot promise that both halves of a
   "who X and why Y" question are represented.
+  **Resolved by P7** (2026-12-09): `fact_fts` porter stemming plus the
+  per-subquery split + round-robin interleave. The 2026-12-09 re-run returns
+  `#measurement:8` at rank 2 of the first facts call, structurally — the
+  compound query splits on ", and ", and each half's best gets a slot inside
+  k regardless of how the shared ranking would order them. See the run entry
+  below.
 - **P3.1 disposition — the collision rule was implemented, measured and
   dropped.** The plan's companion rule (an FTS-only hit must share ≥2 content
   tokens once the query carries ≥4) contributed nothing to the very gate it
@@ -554,3 +560,86 @@ sim (`PYTHONPATH=/tmp/opencode/nots`) 220 OK (29 skips). Bench metrics:
 decisions recall/precision 1.0 (gate 0.80, MRR 0.833), facts
 recall/precision/MRR 0.875 (unchanged), code recall/precision 1.0, MRR
 0.972 — all green. P4 complete (P4.1 + P4.2 + P4.3).
+
+### 2026-12-09 — P7: fact-side stemming + per-subquestion coverage (Mode B re-run)
+
+Tree: P7 as shipped — `fact_fts` on the porter tokenizer with
+`SCHEMA_VERSION` "2" (P7.1), and the subquery split + round-robin interleave
+on the fact query path shared by `facts_search` and `recall` (P7.2), on top
+of the P5 tree (20-tool surface; P6 remains planned-only). Session B root:
+`/tmp/sm-usefulness-vcxr7228` (fresh fixture copy; T4 on its own copy via
+`usefulness_stale.py` → `/tmp/sm-usefulness-stale-cy0pzxq0`). Session A
+root: the repo itself. Task order per the rubric: T6, T7, T8-recall, T10,
+T11-decisions (batch 1); T8 `text_search` + T11 `file_read` batch (batch 2);
+T5 (batch 3); session A: T1, T2, T3-recall, T9 batch, then T3's
+`text_search` — the agent reacts to each output, as Mode B requires. T10 ran
+before any "staging" write. Run-time corpus: the real-repo memory before this
+run's records were appended (32 active bullets).
+
+| Task | Verdict | Calls | Evidence |
+|---|---|---|---|
+| T1 recall one-shot | **PASS** (hard gate) | 1 | one `recall` (its query split into two subqueries): `#semantic-memory:14` (Large-index vector policy) **and** `_rank`/`clear_vector_cache`/`_exceeds_cache_budget` in `semantic_memory/search.py` — the fact side's best held rank 1 through the interleave |
+| T2 vocabulary gap | **PASS** | 1 | `recall` returned `#memory-hygiene:3` "facts.add redacts credentials before writing..." with `links: semantic_memory/facts.py`; the code side answered `redact` at `facts.py:42-46` |
+| T3 exact env knob | **PASS** | 2 | `recall` fact `#semantic-memory:14` supplies `SEMANTIC_MEMORY_VEC_STREAM_ROWS` (F4 chain); `text_search` pinned `semantic_memory/config.py:71` (11 matches in 5 files — see observations) |
+| T4 stale flow | **PASS** | 5 | `usefulness_stale.py` exit 0, verdict `PASS (stale=True guidance=True rebuilt=True fresh=True metrics=True)`: pre-edit `serve ... port=8080` (via=both, sim 0.73); post-edit `[stale: file changed]` + `index_rebuild(path='src/service.py')` guidance; rebuild "1 rebuilt"; post-rebuild `port=9090` + `metrics` at 27-29, no stale marker |
+| T5 write/read round trip | **PASS** | 2 | `facts_add` → `#decisions:6` "(2026-12-09) The staging deploy window is Tuesday 14:00 UTC..." — recallable immediately at rank 1 (the chat fact tags along as a weak "deploy" hit, 0.0161); bullet on disk with the date |
+| T6 superseded history | **PASS** | 1 | only `#decisions:2` (venv + requirements.txt, "pipenv is not used") as the answer; no "We use pipenv". A governance fact rides along as a weak FTS hit (score 0.0161) — same bounded corpus-growth noise as the P4.2/P4.3 runs |
+| T7 fact links | **PASS** | 1 | the compound query split into two subqueries; both expected bullets in one call: `api/service.py` bullet (`#decisions:3`) → `links: ["src/api/service.py"]` (unique suffix); `load_config was refactored` bullet (`#decisions:4`) → **no** links (ambiguous basename, dropped) |
+| T8 coverage layer | **PASS** | 2 | `recall` fact `#decisions:5` carrying `links: config/app.yaml` at rank 1; `text_search` → `config/app.yaml:4: log_level: debug`. The query's second clause ("where is it configured") is one content token — where/is/it are stopwords — so the thin-clause guard keeps it a single pass |
+| T9 batch call graph + decision | **PASS** (hard gate) | **1** | batch: callers of `search_facts` (20 sites incl. `mcp_server.py:917 _h_facts_search`, `bridge.py:95`, `cli.py:186/207`); the compound facts query split into two subqueries and the interleave returned `#measurement:8` "Recall floor: keep `MIN_VECTOR_SIM` at 0.45" at **rank 2 of the first facts call** — F5 resolved, the narrowed follow-up the baseline runs needed was not made |
+| T10 nonsense resistance | **PASS** (hard gate) | 1 | OOV question → both sections empty + `Nothing matches '...' in memory or code`; no `(score` hits; the question carries no compound marker, so the split never arms and the miss guidance survives the stemmed index |
+| T11 decision compliance | **PASS** | 2 of 4 | rubric policy: one batch `decisions_for` per file — `src/retry.py` governed by `#governance:1` (exponential backoff), `src/limits.py` by `#governance:2` (rate limiter never bypassed); the superseded fixed-delay bullet is never returned. Second batch: `file_read` both files. Final answer: `retry_call` violates the backoff decision — fixed `time.sleep(1)` between attempts (`retry.py:12`, docstring "one-second pause") — the old behavior the superseded decision described; `RateLimiter.allow` is the single entry point with nothing bypassing it, so `src/limits.py` complies |
+
+Score: **11/11** — all three hard gates pass; T9 is the acceptance-critical
+shape change: one call, and `#measurement:8` inside the first facts call.
+
+Observations:
+
+- **T9's interleave is visible in the transcript.** The facts order
+  `#semantic-memory:18`, `#measurement:8`, `#semantic-memory:5`,
+  `#semantic-memory:21`, `#semantic-memory:1` is round-robin over the two
+  subquery rankings (A1, B1, A2, B2, A3), not a merged ranking — the scores
+  are non-monotonic. `#measurement:8` arrives via porter ("floors" → "floor")
+  and the interleave guarantees its slot: F5's fix is structural, not the
+  corpus luck that let the P4.3 sweep pass it at rank 5.
+- **The split guards held live.** The T1, T7 and T9 queries each split into
+  two subqueries; T8's second clause is too thin (one content token —
+  where/is/it are stopwords) and T10's question carries no compound marker,
+  so both stay single-pass. No query outside the intended compounds split.
+- **T3's `text_search` count moved 14 → 11 matches across 6 → 5 files, and the
+  arithmetic is fully traceable.** The missing file is PLAN.md: it carried the
+  key until the P5/P6 plan rewrite (HEAD) dropped its 4 mentions (verified
+  against the P4.3 ship commit `fff547e`). The remaining +1: the P4.3 entry's
+  own T3 line was completed after that run, so the tree carries one more
+  mention in `bench/usefulness.md` than the P4.3 run saw (14 + 1 − 4 = 11).
+  `memory/` was in `SKIP_DIRS` then as now, so `memory/semantic-memory.md`
+  was never walked in any run. This entry mentions the key too — the next run
+  sees 12, the same entry-completion jitter the P4.2 → P4.3 delta showed.
+- **Bounded noise unchanged:** the fixture's governance facts ride along as
+  weak fts hits (0.0161) in T6/T8, the chat fact tags T5's recall (0.0161);
+  no expected fact displaced anywhere.
+
+Transcripts: `/tmp/opencode/usefulness-p7/` — `session-b1.txt`
+(T6/T7/T8-recall/T10/T11-decisions), `session-b2.txt` (T8 `text_search`,
+T11 `file_read` batch), `session-b3.txt` (T5), `session-a1.txt` +
+`session-a2.txt` (T1/T2/T3/T9 + T3's `text_search`), `t4.txt`
+(stale-driver transcript), `b1–b3/a1/a2.jsonl` (the exact request batches).
+Verdicts reproducible by re-running the commands in "Reproducing" against a
+fresh `--new-fixture` root.
+
+Gates at ship time: `ruff check .` clean; 269 unit tests OK (1 skipped);
+`bench.test_quality` + `bench.test_greptasks` 17 OK; no-embeddings fallback
+sim (`PYTHONPATH=/tmp/opencode/nots`) 269 OK (30 skips). Bench metrics:
+facts recall/precision 1.0 (was 0.875), MRR 0.927 — the documented delta
+against the pre-P3.1 0.9375 level: Q-B "secret redaction before write"
+recovers (RR 0.0 → 1.0, `decisions:3` at rank 1 — the porter bridge P7.1 was
+for), "keep stale facts out of the index" climbs from outside k (RR 0.0 →
+0.333), and the one regression is "memory directory follows cwd" (RR 1.0 →
+0.5): `conventions:1` now legitimately stems into the query and takes rank 1,
+pushing the expected fact to rank 2 — recall@k/precision@5 stay 1.0, so the
+gap is rank order inside the window, not coverage. Facts noise@k 0.383 →
+0.435 (reported, not gated — stemming adds legitimate stem-sharing facts to
+top-k). decisions recall/precision 1.0 (MRR 0.833), code recall/precision 1.0
+(MRR 0.972) — identical to the P4.3 baseline (`sym_fts` untouched); nonsense
+0; warm recall p95 4–9 ms across repeated runs (gate < 200 ms; the interleave
+adds ≤3 FTS passes over a hundreds-of-rows corpus, measured not assumed).
