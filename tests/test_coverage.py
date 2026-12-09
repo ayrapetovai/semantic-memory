@@ -91,7 +91,11 @@ class CoverageTest(unittest.TestCase):
         config.INDEX_EXCLUDE_RES = [config.glob_regex("generated/**")]
         self.assertEqual([], codeindex.index_targets(self.root, "generated/gen.py"))
         config.INDEX_EXCLUDE_RES = []
-        self.assertEqual([os.path.join(self.root, "generated/gen.py")],
+        # index_targets returns a realpath'd absolute path (config.safe_path), so
+        # normalize the expectation the same way: os.path.join keeps the literal's
+        # "/" on Windows while realpath folds every separator to the native one.
+        expected = os.path.realpath(os.path.join(self.root, "generated/gen.py"))
+        self.assertEqual([expected],
                          codeindex.index_targets(self.root, "generated/gen.py"))
 
     def test_dot_dirs_note(self):
