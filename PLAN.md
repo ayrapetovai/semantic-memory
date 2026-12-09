@@ -194,6 +194,214 @@ retrieval logic, no tool-surface change, no plugin change.
 
 ---
 
+## P7 — FTS stemming + F5 per-subquestion coverage (planned 2026-12-09 — not implemented)
+
+### Purpose and provenance
+
+Two retrieval-infrastructure items deferred by decision in the P4 plan
+(`cce129d`) and carried in PLAN.md's deferred register. They attack the same
+weakness — prose questions vs. exact-token matching — at two layers, and the
+evidence trail for both is already in the records:
+
+- **FTS stemming (the matching layer).** Both FTS tables are SQLite FTS5 with
+  `tokenize='unicode61 remove_diacritics 2'` (`db.py:35-49`) — exact token
+  matching, no morphology. P3.1's companion rule (an FTS-only hit must share
+  ≥2 content tokens once the query carries ≥4) was implemented, passed all
+  gates, then **dropped**: without stemming, a prose question shares exactly
+  one token form with its answer ("floors"/"floor") and the rule dropped
+  legitimate hits (`search.py:28-31`, `memory/semantic-memory.md:25`). The
+  Q-B trade-off (facts bench 0.9375 → 0.875) lost the "secret redaction
+  before write" FTS bridge the same way ("secret"/"redaction" ≠
+  "secrets"/"redacted"); the run log's verdict: *"the real fix is FTS
+  analysis/stemming, not stopword tuning"* (`bench/usefulness.md:293`).
+- **F5 per-subquestion coverage (the allocation layer).** A compound query
+  ("Who calls search_facts, **and** why did we keep the relevance floors?")
+  shares one facts ranking across its halves; as the corpus grew, the "why"
+  answer `#measurement:8` ("Recall floor: keep `MIN_VECTOR_SIM` at 0.45")
+  slid to rank 6 — one below the default k=5. The task's narrowed second call
+  ("why did we keep the relevance floors") recovers it at rank 2-3 every
+  time. Observed **four runs in a row** (P3.1, P4.2, P4.3, P5) on the grown
+  real-repo corpus; A/B-proven independent of stopword filtering (identical
+  ranking with filtering on vs. off; the fact's vector similarity is 0.0985,
+  nowhere near `MIN_VECTOR_SIM`). Finding F5's own design direction:
+  *"per-subquestion coverage in recall/batch — one ranking cannot promise
+  that both halves of a 'who X and why Y' question are represented"*
+  (`bench/usefulness.md`, P3.1 re-run findings).
+
+They are planned together because both change the fact retrieval path, both
+are measured by the same bench gates, and the order matters: stemming
+re-baselines the matching layer first, so the coverage change is measured on
+the final ranking underneath.
+
+### Verifications (resolved 2026-12-09, before planning)
+
+1. **Porter works, and quotes stem too.** Probed in-memory on the bundled
+   SQLite 3.54.1: `tokenize='porter unicode61 remove_diacritics 2'` matches
+   query `floors` against indexed `floor` (unicode61: no match), and a
+   **quoted** `"floors"` stems identically. That matters because the query
+   path builds quoted-OR MATCH expressions (`search.py:108`:
+   `' OR '.join('"%s"' % t ...)` ) — the existing MATCH construction benefits
+   with **no query-side code change**; porter stems both sides symmetrically.
+2. **unicode61 splits identifiers on underscores** (`bump_vecgen` matches as
+   `bump` + `vecgen` fragments). Stemming the symbol table would therefore
+   stem code-identifier fragments — and every documented loss is fact-side —
+   so P7.1 touches `fact_fts` only.
+3. **Migration is free.** `connect()` compares `meta.schema_version` and runs
+   `_reset_schema` (drops + recreates every table in `_SCHEMA_TABLES`) on
+   mismatch; `open_db` then rebuilds facts from `memory/*.md`
+   (`mcp_server.py:332`, "incremental: embeddings only for changed topics")
+   and re-scans code session-scoped. A `SCHEMA_VERSION` bump
+   (`db.py:25`) is the whole migration — the index DB is disposable by design
+   and the facts live in the tracked memory files.
+4. **Stopword filtering is orthogonal** (`query_tokens` + `STOPWORDS`,
+   `search.py:61`): it decides which tokens reach MATCH; porter changes how
+   tokens are compared. Both stay; P3.1's shipped behavior is untouched.
+5. **The `_fts_count` case-sensitivity quirk** (`useEmbed=false` path,
+   recorded in `memory/semantic-memory.md`) stays explicitly out of scope —
+   untouched here.
+
+### Design decisions (locked)
+
+**P7.1 — FTS stemming (fact side only)**
+
+1. `fact_fts` switches to `tokenize='porter unicode61 remove_diacritics 2'`;
+   `sym_fts` stays `unicode61`. Evidence: every documented loss is fact-side;
+   code has exact-match paths that don't benefit (`callers`/`refs`/`symbol`/
+   `text_search`, plus P3.4's exact-key hint); and verification 2 shows
+   identifier fragments would be stemmed — a ranking risk with no documented
+   benefit.
+2. `SCHEMA_VERSION` "1" → "2"; the existing reset machinery is the migration
+   (verification 3). No bespoke migration code, no data migration — facts
+   rebuild from the tracked source of truth.
+3. No query-side changes: quoted-OR MATCH already stems symmetrically
+   (verification 1). `query_tokens`/`STOPWORDS` stay as shipped by P3.1.
+4. **Order:** P7.1 ships and the bench re-baselines **before** P7.2 starts —
+   coverage must be measured on the final matching layer. (Stemming alone may
+   lift `#measurement:8` into the top-5 — "floors"→"floor" adds an FTS match
+   — but P7.2 ships regardless: the corpus grows, and a coverage guarantee is
+   the robust fix.)
+
+**P7.2 — F5 per-subquestion coverage (fact query path)**
+
+5. **Scope:** the fact query path shared by `facts_search` and `recall`'s
+   fact side (the `_fts`/`_fts_count` callers, `search.py:574/580`). The
+   documented failure is fact-side (T9's compound query hit `facts_search`;
+   the callers half is a separate batch entry). Code side unchanged; batch
+   benefits automatically — each batch entry's query goes through the same
+   path.
+6. **Conservative split:** a query splits only on explicit compound markers
+   (", and " / " and " / "; " / ", ") **and** only when every resulting
+   clause carries ≥2 content tokens after STOPWORDS filtering; capped at 3
+   subqueries. Anything else — every single-clause query and every OOV
+   question — takes today's single-query path untouched. The nonsense gate
+   (T10) must not regress: splitting must never manufacture evidence.
+7. **Coverage by interleave, budget-preserving:** round-robin over the
+   per-subquery rankings (each ranked exactly as today), deduped, total
+   capped at the caller's `k` — the output size never grows, so token cost
+   keeps its current shape; each subquestion's best is guaranteed a slot
+   whenever k ≥ subquery count (3 ≤ default 5). If k < subquery count,
+   subqueries truncate to k. No model calls on the query path — the split is
+   a deterministic string heuristic.
+8. **Cost bound:** ≤3 extra FTS+vector passes over the fact corpus (hundreds
+   of rows); warm-recall p95 re-measured, not assumed.
+
+### Change
+
+- `semantic_memory/db.py`: the `fact_fts` tokenizer string; `SCHEMA_VERSION`
+  bump.
+- `semantic_memory/search.py`: the subquery split + interleave composition in
+  the fact query path (shared by `facts_search` and `recall`); a module
+  constant for the marker table and the subquery cap.
+- Tests: porter/migration unit tests + split/coverage unit tests + bench
+  re-measurement (file placement follows the closest neighbour at
+  implementation time; the repo mixes focused files like `test_like_filters.py`
+  with the big suite).
+
+### Acceptance criteria
+
+1. **T9 one-shot:** the compound query returns `#measurement:8` in its top-k
+   without a follow-up call (Mode B re-run; the rubric grades evidence — the
+   call count stays within the task budget either way).
+2. **Q-B recovery:** "secret redaction before write" regains its FTS bridge;
+   facts bench recall/precision/MRR ≥ 0.9375 (the pre-P3.1 level) or a
+   documented delta with a reason; gate 0.80 green throughout.
+3. **Nonsense stays nonsense:** T10 returns miss guidance and 0 facts — the
+   split never arms on an OOV question (pinned by a test: an OOV compound
+   question behaves like its halves).
+4. **Code side unchanged:** code bench numbers identical to the baseline
+   (`sym_fts` untouched); any shared-gate shift documented, not silent.
+5. **Migration:** a pre-built v1 DB opens under the new code → reset → facts
+   searchable after `open_db` (pinned by a test that builds the old tokenizer
+   string by hand).
+6. **Tokenizer pinned:** a unit test asserts `floors` matches a fact
+   containing `floor` in `fact_fts`, and that `sym_fts` tokenization of
+   `bump_vecgen` behaves exactly as today.
+7. **Budget:** warm-recall p95 re-measured on the bench (no silent
+   regression); the interleave keeps the output size at k.
+8. Every new test fails before its change and passes after; `ruff check`
+   clean; the full unit suite green; Mode B re-run 11/11.
+
+### Considered and rejected
+
+- **Porter on `sym_fts` too.** Rejected: verification 2 — identifiers are
+  already fragment-split, so stemming would merge distinct code tokens with
+  no documented benefit; code queries have exact-match paths.
+- **Trigram tokenizer.** Rejected: substring semantics change exact-token
+  matching, the index bloats, and it solves neither morphology merging nor
+  F5.
+- **ICU / external tokenizer.** Rejected: dependency + Windows-CI portability
+  risk for a marginal stem-quality gain over porter.
+- **Query-time-only stemming** (stem the tokens, leave the index). Rejected:
+  asymmetric — it would only match facts already containing the stemmed form;
+  porter's index+query symmetry is the correct mechanism.
+- **LLM-based subquestion splitting.** Rejected: the search core is
+  deterministic and dependency-free on the query path.
+- **Larger default k instead of coverage.** Rejected: raises token cost on
+  every query and still promises no coverage (rank 6 becomes rank 11 on the
+  next corpus growth).
+- **P7.2 before P7.1.** Rejected: allocation measured on a matching layer
+  that is about to change would have to be re-measured anyway.
+
+### Non-goals (deferred)
+
+- Stemming on the code/symbol side — re-evaluate only with documented
+  code-side evidence.
+- F5 coverage on the code side (the rubric has no compound-code case yet).
+- Stemming beyond English porter (other languages, light suffix stripping).
+- Splitting on semantic boundaries without explicit markers — the marker
+  table stays conservative.
+- Any MCP tool-surface change; the tool count stays 20.
+
+### Implementation order
+
+1. **P7.1:** `db.py` tokenizer + version bump → porter/migration unit tests
+   (fail → pass) → full bench re-measurement (facts, code, nonsense, p95) →
+   README/CHANGELOG.
+2. **P7.2:** split heuristic + interleave in the fact path → unit tests
+   (split cases, coverage guarantee, OOV guard, k-cap) → bench + usefulness
+   Mode B re-run (T9 one-shot evidence).
+3. **Records:** `memory/semantic-memory.md` facts (stemming shipped; F5
+   disposition with re-run evidence), `bench/usefulness.md` findings register
+   (F5 marked resolved — or its disposition updated with the measured
+   effect), README (fact-side stemming note), CHANGELOG Unreleased, and the
+   deferred-register line below removed as part of this plan's own edit (it
+   moves from "deferred" to "planned", as P6 did).
+
+### Gates and verification
+
+- `.venv/bin/python -m pytest` full suite; `ruff check .`.
+- Bench gates re-measured **separately after P7.1 and after P7.2**, each
+  delta documented against the P4-final/P5 baseline (decisions recall/
+  precision 1.0, facts 0.875, code recall/precision 1.0, MRR 0.972, nonsense
+  0 facts, warm recall p95 ≈ 8 ms): facts ≥ 0.9375 expected after P7.1
+  (Q-B recovery), nonsense 0 throughout, code numbers identical.
+- No-embeddings fallback sim (the `PYTHONPATH=/tmp/...` probe) stays green —
+  the fact path must work text-only (stemming is FTS-side; the interleave
+  must not require vectors).
+- Mode B usefulness re-run 11/11 with T9's evidence on the first facts call.
+
+---
+
 ## Deferred register (carried over)
 
 Live proposals, deferred by decision — not outstanding work:
@@ -201,11 +409,6 @@ Live proposals, deferred by decision — not outstanding work:
 - Invariant tagging ("must never" vs soft preferences) — bullet-convention
   change; its own phase. Design intentionally on hold until a compliance or
   drift run shows it needs a class distinction.
-- FTS stemming and F5 per-subquestion coverage — infrastructure. F5 is the
-  one substantive candidate: the usefulness T9 compound query has missed
-  `#measurement:8` four runs straight on the grown corpus (the narrowed
-  second call recovers it each time); worth doing if the two-call budget ever
-  becomes a real cost. Findings register: `bench/usefulness.md`.
 - Enforcement: blocking edits, auto-revert, auto-fix — out of scope (nudge
   only; P5 shipped path-level drift alerts as the nudge).
 - Symbol-level drift alerts — path-level only (P5 scope decision).

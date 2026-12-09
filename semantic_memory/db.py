@@ -22,7 +22,9 @@ def _regexp(pattern, value):
 # Index databases hold only derived data: facts are rebuilt from memory/*.md and
 # code is reindexed from the worktree. A schema from another version is therefore
 # discarded rather than migrated in place.
-SCHEMA_VERSION = "1"
+# v2: fact_fts gained the porter stemmer (P7.1) — prose questions ("floors")
+# now match their answer ("floor") through FTS; sym_fts stays exact-token.
+SCHEMA_VERSION = "2"
 SCHEMA_VERSION_KEY = "schema_version"
 
 SCHEMA = """
@@ -33,7 +35,7 @@ CREATE TABLE IF NOT EXISTS fact (
   added TEXT, superseded TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS fact_fts USING fts5(
-  text, topic UNINDEXED, tokenize='unicode61 remove_diacritics 2'
+  text, topic UNINDEXED, tokenize='porter unicode61 remove_diacritics 2'
 );
 CREATE TABLE IF NOT EXISTS fact_vec (id INTEGER PRIMARY KEY, emb BLOB);
 

@@ -43,6 +43,20 @@ where whether which while who whom whose why will with within without would
 yet you your yours
 """.split())
 
+# P7.2 subquestion coverage (finding F5, bench/usefulness.md). A compound
+# question ("Who calls X, and why did we keep Y?") shares one ranking across
+# its halves; as the corpus grew, the "why" answer slid one rank below the
+# default k and every run needed a narrowed second call (four runs in a row on
+# the grown corpus). The fix is conservative: split only on explicit markers,
+# only when every clause carries real content, and cover the per-subquery
+# rankings by round-robin, so each subquestion's best keeps a slot. The output
+# stays capped at the caller's k — token cost keeps its shape — and an OOV
+# question never arms: its halves rank nothing either, so the split cannot
+# manufacture evidence.
+SUBQUERY_MARKERS = (", and ", " and ", "; ", ", ")
+SUBQUERY_MAX = 3
+SUBQUERY_MIN_CONTENT_TOKENS = 2
+
 # P2.4 fact -> code links: a bullet that names a file or a `Class.method` gets a
 # link into the index, resolved at query time so links follow the index state
 # instead of a rebuild stamp. The extensions cover the indexed languages plus
@@ -72,6 +86,53 @@ def query_tokens(query):
     out = [t for t in dict.fromkeys(out) if len(t) > 1]
     content = [t for t in out if t.lower() not in STOPWORDS]
     return content or out
+
+
+def _content_tokens(text):
+    """query_tokens without the all-stopword fallback: real content only."""
+    return [t for t in query_tokens(text) if t.lower() not in STOPWORDS]
+
+
+def _split_first(text):
+    """Split at the earliest compound marker; (None, None) when there is none.
+
+    Ties prefer the longer marker, so "a, and b" splits into "a" / "b" and
+    never into "a" / "and b" — the latter would leave a stopword-only clause
+    and trip the content guard below anyway.
+    """
+    pos, size = -1, 0
+    for marker in SUBQUERY_MARKERS:
+        i = text.find(marker)
+        if i != -1 and (pos == -1 or i < pos or (i == pos and len(marker) > size)):
+            pos, size = i, len(marker)
+    if pos <= 0 or pos + size >= len(text):
+        return None, None
+    left, right = text[:pos].strip(), text[pos + size:].strip()
+    return (left, right) if left and right else (None, None)
+
+
+def split_subqueries(query):
+    """Split a compound question into subquestions on explicit markers (P7.2).
+
+    Conservative by design: only SUBQUERY_MARKERS split (", and " / " and " /
+    "; " / ", "), only when every clause carries at least
+    SUBQUERY_MIN_CONTENT_TOKENS content tokens (stopwords already filtered),
+    and at most SUBQUERY_MAX clauses are produced — the remainder keeps any
+    further markers. Everything else returns the query untouched, so
+    single-clause and OOV questions take the unchanged single-ranking path.
+    """
+    clauses = [query]
+    while len(clauses) < SUBQUERY_MAX:
+        left, right = _split_first(clauses[-1])
+        if left is None:
+            break
+        clauses[-1] = left
+        clauses.append(right)
+    if len(clauses) < 2:
+        return [query]
+    if any(len(_content_tokens(c)) < SUBQUERY_MIN_CONTENT_TOKENS for c in clauses):
+        return [query]
+    return clauses
 
 
 def _annotate(con, rows, key="file"):
@@ -564,7 +625,32 @@ def search_facts(con, query, k=5, topic=None, use_embed=True, exclude_topics=Non
 
     The FTS side has its own floor since P3.1: stopwords are filtered from the
     query tokens, so an OOV question cannot ride "is"/"the"/"to" into an answer.
+
+    Since P7.2 a compound question is split into subquestions
+    (`split_subqueries`); each half is ranked exactly as a single query, and
+    the per-subquery lists are round-robin interleaved and deduped, capped at
+    k — the output size never grows, and each subquestion's best keeps a slot
+    (F5 coverage). Single-clause and OOV questions take the unchanged
+    single-ranking path.
     """
+    subqueries = split_subqueries(query)
+    if len(subqueries) == 1:
+        return _rank_facts(con, query, k, topic, use_embed, exclude_topics, min_sim)
+    per = [_rank_facts(con, sub, k, topic, use_embed, exclude_topics, min_sim)
+           for sub in subqueries]
+    out, seen = [], set()
+    for rank in range(k):
+        for hits in per:
+            if rank < len(hits) and hits[rank]["id"] not in seen:
+                seen.add(hits[rank]["id"])
+                out.append(hits[rank])
+                if len(out) >= k:
+                    return out
+    return out
+
+
+def _rank_facts(con, query, k, topic, use_embed, exclude_topics, min_sim):
+    """One subquestion's ranked facts: the hybrid ranking exactly as before P7.2."""
     want = max(40, k * 4) if topic else max(20, k * 4)
     if min_sim is None:
         min_sim = config.MIN_VECTOR_SIM
