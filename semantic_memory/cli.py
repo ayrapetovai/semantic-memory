@@ -9,6 +9,8 @@ r"""semantic-memory CLI.
   python -m semantic_memory.cli callers name | callees name | refs name
   python -m semantic_memory.cli outline path               file outline
   python -m semantic_memory.cli map [--path sub]           project files
+  python -m semantic_memory.cli dupes [--scope all|source|tests] [--min-sim 0.60] [--path sub]
+                                       cross-file copy-paste candidates (same name, similar body)
   python -m semantic_memory.cli facts "cooling fan" [-k 8] [--topic node] [--min-sim 0.35]
   python -m semantic_memory.cli facts --list [-k 50] [--topic node] [--archived]
   python -m semantic_memory.cli recall "cooling fan" [-k 8] [--topic node]
@@ -37,7 +39,7 @@ def main(argv=None):
         sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description="semantic-memory: fact memory + code index")
     parser.add_argument("command", help="index|serve|code|recall|symbol|callers|callees|"
-                                        "refs|outline|map|facts|topics|add|lint|gc|stats")
+                                        "refs|outline|map|dupes|facts|topics|add|lint|gc|stats")
     parser.add_argument("arg", nargs="?", default="")
     parser.add_argument("--root", default=None, help="code root of the project (defaults to cwd)")
     parser.add_argument("-k", "--k", type=int, default=8, help="number of results")
@@ -359,6 +361,35 @@ def main(argv=None):
             print("  %s (%s, %d lines) — %s%s" % (
                 f["path"], f["lang"], f["lines"], f["summary"],
                 freshness.marker(f.get("freshness"))))
+        return 0
+
+    if cmd == "dupes":
+        res = search.find_dupes(con, scope=args.scope or "source",
+                                min_sim=args.min_sim, path_filter=args.path,
+                                limit=args.k)
+        pairs = res["pairs"]
+        if not pairs:
+            print("dupes: no same-name symbol pair reaches %.2f body similarity (scope: %s)"
+                  % (res["threshold"], res["scope"]))
+            if res["skipped"]:
+                print("  %d pair(s) set aside by scope; --scope all shows them"
+                      % res["skipped"])
+            return 0
+        print("dupes: %d pair(s) at >= %.2f body similarity (scope: %s)"
+              % (res["total"], res["threshold"], res["scope"]))
+        for pair in pairs:
+            print("  %.3f  %s" % (pair["sim"], pair["name"]))
+            for side in (pair["a"], pair["b"]):
+                print("      %s:%d  %s [%s]"
+                      % (side["file"], side["start"], side["qual"], side["kind"]))
+        if res["skipped"]:
+            print("  %d pair(s) set aside by scope; --scope all shows them"
+                  % res["skipped"])
+        if res["total"] > len(pairs):
+            print("  ... %d more; raise -k" % (res["total"] - len(pairs)))
+        for name, count in res["capped"]:
+            print("  note: %r has %d symbols, compared the first %d"
+                  % (name, count, config.DUPES_MAX_PER_NAME))
         return 0
 
     print("unknown command: %s" % cmd)

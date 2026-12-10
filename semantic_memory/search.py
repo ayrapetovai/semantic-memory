@@ -999,6 +999,108 @@ def references(con, name, k=25):
     return _annotate(con, [{"file": r[0], "line": r[1]} for r in rows])
 
 
+def _dupe_normalize(body):
+    """The form the dupes similarity gate reads: lowercase, whitespace collapsed.
+
+    This is the exact normalization the CODE_DUPE_SIM threshold was tuned on, so
+    the gate and the tuning agree on what "similar" means.
+    """
+    return " ".join((body or "").lower().split())
+
+
+def _dupe_sim(a, b, min_sim):
+    """SequenceMatcher ratio of two normalized bodies, or 0.0 when a cheap upper
+    bound already proves the pair is below `min_sim`. real_quick_ratio() and
+    quick_ratio() are both upper bounds on ratio(), so skipping on them never
+    drops a pair that would have reached the threshold."""
+    if not a or not b:
+        return 0.0
+    matcher = difflib.SequenceMatcher(None, a, b)
+    if matcher.real_quick_ratio() < min_sim or matcher.quick_ratio() < min_sim:
+        return 0.0
+    return matcher.ratio()
+
+
+def _dupe_endpoint(row):
+    """One side of a dupe pair: where it lives and what it is."""
+    return {"file": row[1], "qual": row[3], "kind": row[4],
+            "start": row[5], "end": row[6]}
+
+
+def find_dupes(con, scope="source", min_sim=None, path_filter=None, limit=40):
+    """Cross-file copy-paste candidates: same name, similar body.
+
+    Name alone is the false-positive source — `summarize` in three files is three
+    unrelated functions — so a pair is only reported once its normalized bodies
+    reach `min_sim` (config.CODE_DUPE_SIM). `scope` restricts which paths count,
+    with the same rules as code search: "source" (default) keeps source-source
+    pairs, "tests" only test pairs, "all" keeps everything. Returns a dict with
+    the kept pairs (sorted by similarity), how many were set aside by scope, and
+    any name groups that hit the per-name comparison bound.
+    """
+    if scope not in ("all", "source", "tests"):
+        raise ValueError("scope must be 'all', 'source' or 'tests'")
+    if min_sim is None:
+        min_sim = config.CODE_DUPE_SIM
+    path_where, path_args = "", []
+    if path_filter:
+        pattern, escape = like_contains(path_filter)
+        path_where = "file LIKE ? ESCAPE ?"
+        path_args = [pattern, escape]
+    # Cheap pass first (no bodies): only names living in more than one file can
+    # be cross-file dupes, so the body comparison never touches unique names.
+    files_by_name = {}
+    query = "SELECT name, file FROM sym"
+    if path_where:
+        query += " WHERE " + path_where
+    for name, file in con.execute(query, path_args):
+        files_by_name.setdefault(name, set()).add(file)
+    dup_names = sorted(n for n, files in files_by_name.items() if len(files) >= 2)
+    pairs, capped = [], []
+    if dup_names:
+        conditions, args = [], list(path_args)
+        if path_where:
+            conditions.append(path_where)
+        conditions.append("name IN (%s)" % ",".join("?" * len(dup_names)))
+        args += dup_names
+        rows = con.execute(
+            "SELECT id, file, name, qual, kind, start, end, body FROM sym WHERE "
+            + " AND ".join(conditions) + " ORDER BY name, file, start", args).fetchall()
+        by_name = {}
+        for row in rows:
+            by_name.setdefault(row[2], []).append(row)
+        for name, group in by_name.items():
+            if len(group) > config.DUPES_MAX_PER_NAME:
+                capped.append((name, len(group)))
+                group = group[:config.DUPES_MAX_PER_NAME]
+            for i in range(len(group)):
+                for j in range(i + 1, len(group)):
+                    a, b = group[i], group[j]
+                    if a[1] == b[1]:
+                        continue  # same file: an overload or a parse artifact, not a copy
+                    sim = _dupe_sim(_dupe_normalize(a[7]), _dupe_normalize(b[7]), min_sim)
+                    if sim >= min_sim:
+                        pairs.append({"sim": round(sim, 3), "name": name,
+                                      "a": _dupe_endpoint(a), "b": _dupe_endpoint(b)})
+    kept, skipped = [], 0
+    for pair in pairs:
+        a_test = config.is_test_path(pair["a"]["file"])
+        b_test = config.is_test_path(pair["b"]["file"])
+        if scope == "source":
+            ok = not a_test and not b_test
+        elif scope == "tests":
+            ok = a_test and b_test
+        else:
+            ok = True
+        if ok:
+            kept.append(pair)
+        else:
+            skipped += 1
+    kept.sort(key=lambda p: (-p["sim"], p["name"]))
+    return {"pairs": kept[:limit], "total": len(kept), "skipped": skipped,
+            "threshold": min_sim, "scope": scope, "capped": capped}
+
+
 def file_map(con, path_filter=None, limit=40):
     sql = "SELECT path, lang, lines, summary FROM file"
     args = []

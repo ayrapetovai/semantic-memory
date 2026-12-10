@@ -74,6 +74,19 @@ VEC_STREAM_ROWS = int(os.environ.get("SEMANTIC_MEMORY_VEC_STREAM_ROWS", "4096"))
 # hits. scope: "source" excludes them, scope: "tests" searches only them.
 CODE_TEST_PENALTY = 0.5
 
+# dupes: two same-named symbols in different files are a copy-paste candidate
+# once their normalized bodies are at least this similar. The gate is what
+# separates a real copy from a same-named-but-different function. Tuned on a
+# full repo scan (592 same-name pairs): known false positives — same name,
+# different logic — score <= 0.44 and known near-exact copies score >= 0.62, so
+# 0.60 sits in the empty gap. Cosine is deliberately not used: same-name
+# embeddings cluster densely in [0.7, 0.9) and the >= 0.9 tail is dominated by
+# false positives, so it does not separate copies from noise.
+CODE_DUPE_SIM = float(os.environ.get("SEMANTIC_MEMORY_CODE_DUPE_SIM", "0.60"))
+# Bound on how many symbols of one name are compared pairwise, so a very common
+# name (e.g. __init__ in a huge index) cannot blow the command up to O(n^2).
+DUPES_MAX_PER_NAME = int(os.environ.get("SEMANTIC_MEMORY_DUPES_MAX_PER_NAME", "60"))
+
 MAX_EMBED_CHARS = 900         # embedding: signature + docstring + start of body
 MAX_BODY_CHARS = 4000         # symbol body returned to the LLM
 # Shared line budget for all symbol bodies in one `symbol` tool call.
