@@ -328,7 +328,9 @@ V2 reads servers under `mcp.servers` (not `mcpServers`), a local server is
 ```
 
 On Windows the same block, only the paths: `.venv\\Scripts\\python.exe` and `run_mcp.py`.
-The same block is written by the CLI:
+The python in `command` must be one that can import `semantic_memory`: the repository
+venv `init.py` builds (the Running section), or any interpreter the package was
+installed into (e.g. pipx's). The same block is written by the CLI:
 
 ```bash
 opencode mcp add semantic-memory --global -- \
