@@ -44,7 +44,9 @@ TOP_K = 5  # file-level top k for recall/MRR
 # `[./]file:line:text`.
 MCP_FILE_RE = re.compile(r"^(?P<file>[^:\n]+):(?P<line>\d+)[:\-] ")
 HIT_RE = re.compile(r"^(?P<file>\S+?):(?P<a>\d+)-(?P<b>\d+)\s+(?P<qual>\S+)", re.M)
-GREP_FILE_RE = re.compile(r"^(?:\./)?(?P<file>[^:\n]+):(?P<line>\d+):")
+# rg prints `./file` on Linux but `.\file` (backslashes) on Windows — both
+# prefix forms must be stripped before the \->/ normalisation in _files_of.
+GREP_FILE_RE = re.compile(r"^(?:\./|\.\\)?(?P<file>[^:\n]+):(?P<line>\d+):")
 
 
 def load_tasks():

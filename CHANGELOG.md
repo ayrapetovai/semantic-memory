@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Bench: greptasks grep-side fixed on Windows**: rg prints paths as
+  `.\dir\file` (backslashes, `.\` prefix) on Windows; the harness regex
+  stripped only the `./` (slash) prefix, so `.\` survived and the
+  `\`→`/` normalisation turned hits into `./dir/file` — every grep-side
+  gate failed (recall, false positives, first-call, summary, stale-live)
+  while the semantic-memory side was green. The regex now strips both
+  prefix forms; bench/test_greptasks 8/8 OK, bench/test_quality 9/9 OK.
+
 - **GPU auto-detect for embeddings (P10)**: with a discrete GPU,
   embedding now runs on it with zero configuration — fastembed's
   default `cuda=Device.AUTO` selects `CUDAExecutionProvider` when the
