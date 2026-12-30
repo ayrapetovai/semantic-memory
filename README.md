@@ -36,7 +36,7 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
     merged by rank; the vector branch runs
     only when exact tokens cannot fill the answer, and `fast` mode skips it
     entirely;
-  - `mcp_server.py` — MCP server on stdio, 20 tools, no external dependencies;
+  - `mcp_server.py` — MCP server on stdio, 21 tools, no external dependencies;
   - `bridge.py` — NDJSON bridge for the plugin (`recall` / `add` / `reindex` /
     `decisions_for` / `lint` / `stats`);
   - `cli.py` — the same functionality from the command line;
@@ -537,10 +537,10 @@ Get-Content tests/mcp_requests.jsonl | .venv\Scripts\python.exe -m semantic_memo
 cat tests/mcp_requests.jsonl | .venv/bin/python -m semantic_memory.mcp
 ```
 
-Tools (20): `code_search`, `text_search`, `batch`, `recall`, `decisions_for`,
+Tools (21): `code_search`, `text_search`, `batch`, `recall`, `decisions_for`,
 `review_brief`, `symbol`, `callers`, `callees`, `references`, `file_outline`, `file_read`,
 `project_map`, `topics_list`, `facts_list`, `facts_search`, `facts_add`,
-`memory_lint`, `index_rebuild`, `index_stats`. Read tools
+`memory_lint`, `index_rebuild`, `index_stats`, `code_dupes`. Read tools
 also accept `format: "json"`, which returns the structured data the text is rendered
 from; write tools stay text-only.
 `text_search` is the grep-shaped tool: literal (default) or regex search over live

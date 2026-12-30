@@ -224,9 +224,9 @@ class AsyncRebuildTest(ObservabilityTestBase):
             self.reader, "index_stats", {"format": "json"}))
         self.assertIsNone(stats["indexError"])
 
-    def test_tool_count_stays_twenty(self):
-        """Criterion 2: the observability grew fields, not the tool list."""
-        self.assertEqual(20, len(mcp_server.TOOLS))
+    def test_tool_count(self):
+        """The tool list is pinned; P13 added code_dupes as the 21st tool."""
+        self.assertEqual(21, len(mcp_server.TOOLS))
 
 
 class TwoWriterSmokeTest(ObservabilityTestBase):

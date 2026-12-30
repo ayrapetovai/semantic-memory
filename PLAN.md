@@ -855,6 +855,103 @@ only. Quality/latency gates stay where they already are
   the suite rewrite did not change any behaviour bench depends on
   (bench is not gated by this phase's timing).
 
+## P13 — `code_dupes` as the 21st MCP tool (planned 2026-12-30, implemented 2026-12-30; owner-approved)
+
+### Purpose and provenance
+
+The copy-paste detector has existed since `6720698` (`feat(search): add dupes
+command`) as an engine function (`search.find_dupes`) and a CLI command
+(`semantic_memory.cli dupes`), but it was never exposed over MCP: the `TOOLS`
+list and `HANDLERS` table in `mcp_server.py` stayed at 20 entries, and the
+string "dupes" never appears in the server's history on any branch. A tg-cli
+review (п194/п195, 2026-12-30) that needed duplicate detection had to shell
+out to the CLI; an MCP caller had no way to reach it.
+
+Owner decision 2026-12-30: expose `find_dupes` as the 21st MCP tool, lifting
+the standing "tool count stays 20" non-goal for this feature. Scope is
+exposure only — no baseline, no trend, no `review_brief` integration. Owner's
+rationale: the tool returns *candidates*; whether a pair is debt or by-design
+is a review-time judgement the tool must not pre-filter, because a pre-filter
+risks hiding real debt.
+
+### Design decisions (locked)
+
+1. **No engine change.** `search.find_dupes` (search.py:1055) already returns
+   `{pairs, total, skipped, threshold, scope, capped}`; the handler is pure
+   presentation over it. The gate (`CODE_DUPE_SIM`), the per-name bound
+   (`DUPES_MAX_PER_NAME`), the scope rules and determinism are inherited
+   verbatim.
+2. **Tool name `code_dupes`** — pairs with the `code_search`/`text_search`
+   family and says "code duplication". The CLI keeps its short `dupes`.
+3. **Parameter names follow `code_search`**: `scope` (all|source|tests,
+   default `source`), `minSim` (→ `min_sim`), `path` (→ `path_filter`,
+   validated by `_normalize_args`), `k` (→ `limit`, default 40), `format`
+   (`_FORMAT`). The default `scope` is `source` — matching the CLI and
+   `find_dupes`, not `code_search`'s `all`; test boilerplate is legitimately
+   repetitive, and `scope: "all"` is one flag away for callers who want test
+   pairs too.
+4. **Handler mirrors `_h_project_map`/`_h_code_search`**: read args, validate
+   `scope` in-handler (a bad value is a message, not a raised error, as in
+   `code_search`), call `search.find_dupes`, build `data` (the engine result)
+   + `text`, return `ToolResult`. `format: "json"` returns `data` via
+   `render`, so the two views cannot drift. Text lines mirror the CLI `dupes`
+   output (cli.py:394-408); the pair line uses `file:start-end qual [kind]`
+   (the CLI prints `file:start`; the extra `end` is strictly more precise and
+   the surfaces are independent). The index-level `_index_stale_note` is
+   appended to text and `data["indexNote"]`, as in `code_search`.
+5. **Two count assertions move 20 → 21**: `test_semantic_memory.py` (the
+   tool-list test) and `test_index_observability.py` (`test_tool_count`,
+   renamed from `test_tool_count_stays_twenty`). MCP handler tests live in
+   `test_dupes.py` (render, json, empty→message, bad scope→message, k
+   truncation), reusing the existing dupes fixtures.
+
+### Considered and rejected
+
+- **Baseline (accepted pairs) / trend.** Rejected by owner for this phase:
+  exposure only. The tool surfaces candidates; pre-filtering by-design pairs
+  risks hiding real debt. A baseline can be a later phase if the noise
+  demands it.
+- **`review_brief` integration.** Rejected: it would run `find_dupes`
+  (pairwise SequenceMatcher) inside every `review_brief` call — a cost the
+  exposure-only scope does not justify.
+- **Tool name `dupes` (match CLI) or `find_dupes` (match engine).** Rejected
+  in favour of `code_dupes`: the MCP surface uses `code_*`/`*_search` family
+  names, and `find_*` reads as an engine verb, not a tool noun.
+- **Default `scope: "all"` (match `code_search`).** Rejected: dupes' default
+  stays `source` like the CLI; `all` is available per-call.
+
+### Acceptance criteria
+
+1. `code_dupes` is dispatchable: `call_tool(con, "code_dupes", {...})` returns
+   the pairs the CLI `dupes` prints for the same scope/threshold.
+2. `format: "json"` returns the engine result dict (`pairs`, `total`,
+   `skipped`, `threshold`, `scope`, `capped`).
+3. An index with no matching pair returns the message, not an error; a bad
+   `scope` returns a message, not a raised error; `path` is validated (an
+   escape from the root is rejected by `_normalize_args`).
+4. The two count assertions read 21; the full unit suite is green; `ruff
+   check` clean.
+5. Records: this P13 section, the Deferred-register note, a CHANGELOG bullet,
+   and the README tool list (two places).
+
+### Non-goals (deferred)
+
+- Baseline / accept-expiry / trend (later phase if the noise demands it).
+- `review_brief` dupes section.
+- Any engine change to `find_dupes` (gate, bound, scope, scoring).
+- Per-row freshness markers (the `sym` rows carry none; index-level note only).
+
+### Implementation order
+
+1. `mcp_server.py`: TOOLS entry, `_h_code_dupes` handler, HANDLERS entry.
+2. Tests: bump the two counters; add MCP handler tests in `test_dupes.py`.
+3. Records: PLAN.md P13, Deferred-register note, CHANGELOG, README.
+4. Run the unit suite + `ruff check`.
+
+### Gates and verification
+
+- `python -m pytest tests/` green; `ruff check` clean on the changed files.
+
 ## Deferred register (carried over)
 
 Live proposals, deferred by decision — not outstanding work:
@@ -867,7 +964,8 @@ Live proposals, deferred by decision — not outstanding work:
 - Symbol-level drift alerts — path-level only (P5 scope decision).
 - A Node test harness for hook wiring — wiring stays thin; bridge smoke +
   manual run cover it; only pure helpers (`lib.mjs`) get Node tests.
-- Any MCP tool-surface change — tool count stays 20.
+- Any MCP tool-surface change — tool count stays 20 (P13 exception:
+  `code_dupes`, the 21st tool, owner-approved 2026-12-30).
 
 ## Closed (records preserved elsewhere)
 

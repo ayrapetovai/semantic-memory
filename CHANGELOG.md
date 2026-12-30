@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- **`code_dupes` as the 21st MCP tool (P13)**: the copy-paste detector that
+  has lived in `search.find_dupes` and the CLI `dupes` command since `6720698`
+  is now an MCP tool. `code_dupes` returns cross-file candidates — symbols
+  sharing a name whose normalized bodies reach the `minSim` gate (default
+  `CODE_DUPE_SIM` 0.60) — as review candidates, not verdicts; debt vs
+  by-design is the caller's judgement, so the tool never pre-filters. Params
+  follow `code_search` (`scope` default `source`, `minSim`, `path`, `k`,
+  `format`); `format: "json"` returns the engine result. Pure presentation
+  over `find_dupes` — no engine change. Owner decision 2026-12-30 lifted the
+  "tool count stays 20" non-goal for this feature (the 21st tool); baseline /
+  trend / `review_brief` integration deferred. Tests: 5 MCP handler cases in
+  `test_dupes.py`; the two tool-count assertions move 20 → 21.
+
 - **Usefulness T4 driver: async rebuild contract (F6)**:
   `bench/usefulness_stale.py` expected the pre-P11 synchronous
   `index_rebuild` (grepped the response for "rebuilt") and re-searched

@@ -314,6 +314,26 @@ TOOLS = [
          "deep": {"type": "boolean", "default": False,
                   "description": "Walk the tree for files not in the index (default false)."},
          "format": _FORMAT}}},
+    {"name": "code_dupes",
+     "description": "Cross-file copy-paste candidates: symbols sharing a name with "
+                    "similar bodies. A shared name alone is not a dupe; the "
+                    "normalized-body similarity gate (minSim, default 0.60) "
+                    "separates a real copy from a same-named-but-different "
+                    "function. Returns candidates for review, not verdicts — "
+                    "debt vs by-design is the caller's judgement. scope follows "
+                    "code_search's rules; test boilerplate is excluded by default.",
+     "inputSchema": {"type": "object", "properties": {
+         "scope": {"type": "string", "enum": ["all", "source", "tests"],
+                   "default": "source",
+                   "description": "Path scope: 'source' (default) keeps source-source "
+                                  "pairs, 'tests' only test pairs, 'all' keeps both."},
+         "minSim": {"type": "number",
+                    "description": "Body similarity gate (0-1); defaults to "
+                                   "SEMANTIC_MEMORY_CODE_DUPE_SIM (0.60)."},
+         "path": {"type": "string", "description": "Filter by path substring."},
+         "k": {"type": "integer",
+               "description": "Maximum pairs to return; defaults to 40."},
+         "format": _FORMAT}}},
 ]
 
 
@@ -895,6 +915,57 @@ def _h_project_map(con, args):
     return ToolResult({"files": rows, "stale": stale}, "\n".join(body))
 
 
+def _h_code_dupes(con, args):
+    """Cross-file copy-paste candidates: find_dupes rendered for an LLM.
+
+    Pure presentation over search.find_dupes — the gate, the per-name bound,
+    the scope rules and determinism live there. Scope is validated here (as in
+    code_search) so a bad value is a message, not a raised error. Text lines
+    mirror the CLI `dupes` output; `format: "json"` returns the engine result
+    (plus indexNote when the index drifted), so the views cannot drift.
+    """
+    scope = args.get("scope") or "source"
+    if scope not in ("all", "source", "tests"):
+        msg = "scope must be one of: all, source, tests (got %r)" % scope
+        return ToolResult({"pairs": [], "total": 0, "message": msg}, msg)
+    res = search.find_dupes(con, scope=scope, min_sim=args.get("minSim"),
+                            path_filter=args.get("path"),
+                            limit=int(args.get("k") or 40))
+    note = _index_stale_note(con)
+    if note:
+        res["indexNote"] = note
+    pairs = res["pairs"]
+    if not pairs:
+        msg = ("No same-name symbol pair reaches %.2f body similarity "
+               "(scope: %s)" % (res["threshold"], res["scope"]))
+        if res["skipped"]:
+            msg += (" %d pair(s) set aside by scope; scope='all' shows them"
+                    % res["skipped"])
+        if note:
+            msg += " " + note
+        res["message"] = msg
+        return ToolResult(res, msg)
+    body = ["Dupes: %d pair(s) at >= %.2f body similarity (scope: %s)"
+            % (res["total"], res["threshold"], res["scope"])]
+    for p in pairs:
+        body.append("  %.3f  %s" % (p["sim"], p["name"]))
+        for side in (p["a"], p["b"]):
+            body.append("      %s:%d-%d  %s [%s]"
+                        % (side["file"], side["start"], side["end"],
+                           side["qual"], side["kind"]))
+    if res["skipped"]:
+        body.append("  %d pair(s) set aside by scope; scope='all' shows them"
+                    % res["skipped"])
+    if res["total"] > len(pairs):
+        body.append("  ... %d more; raise k" % (res["total"] - len(pairs)))
+    for name, count in res["capped"]:
+        body.append("  note: %r has %d symbols, compared the first %d"
+                    % (name, count, config.DUPES_MAX_PER_NAME))
+    if note:
+        body.append(note)
+    return ToolResult(res, "\n".join(body))
+
+
 def _h_topics_list(con, args):
     counts = facts.topic_counts()
     names = [t for t in facts.known_topics(con) if counts.get(t)]
@@ -1398,6 +1469,7 @@ HANDLERS = {
     "file_outline": _h_file_outline,
     "file_read": _h_file_read,
     "project_map": _h_project_map,
+    "code_dupes": _h_code_dupes,
     "topics_list": _h_topics_list,
     "facts_list": _h_facts_list,
     "facts_search": _h_facts_search,

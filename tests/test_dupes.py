@@ -6,6 +6,7 @@ cross-file copy is found, a same-named-but-different function is not — plus th
 scope filter that keeps test boilerplate out of the default view.
 """
 
+import json
 import os
 import shutil
 import sys
@@ -19,7 +20,7 @@ import embedstub  # noqa: E402
 
 embedstub.install()
 
-from semantic_memory import codeindex, config, db, search  # noqa: E402
+from semantic_memory import codeindex, config, db, mcp_server, search  # noqa: E402
 
 SUM = '''"""Sum every number, doubled."""
     total = 0
@@ -120,6 +121,41 @@ class DupesTest(unittest.TestCase):
             "def f(x):\n    result = []\n    for i in range(100):\n"
             "        result.append(i * i)\n    return result\n")
         self.assertLess(search._dupe_sim(a, c, 0.0), 0.6)
+
+    def test_mcp_tool_renders_pair(self):
+        """The MCP surface renders the same pair the CLI prints."""
+        out = mcp_server.call_tool(self.con, "code_dupes", {"scope": "source"})
+        self.assertIn("Dupes: 1 pair(s)", out)
+        self.assertIn("helper", out)
+        self.assertIn("src/alpha.py", out)
+        self.assertIn("src/beta.py", out)
+
+    def test_mcp_tool_json_format(self):
+        """format json returns the engine result the text is rendered from."""
+        data = json.loads(mcp_server.call_tool(
+            self.con, "code_dupes", {"scope": "source", "format": "json"}))
+        self.assertEqual(1, data["total"])
+        self.assertEqual(1, len(data["pairs"]))
+        self.assertEqual("helper", data["pairs"][0]["name"])
+        self.assertEqual(config.CODE_DUPE_SIM, data["threshold"])
+        self.assertEqual("source", data["scope"])
+
+    def test_mcp_tool_empty_returns_message(self):
+        """No matching pair is a message, not an error (path matches nothing)."""
+        out = mcp_server.call_tool(
+            self.con, "code_dupes", {"scope": "source", "path": "zzz"})
+        self.assertIn("No same-name symbol pair", out)
+
+    def test_mcp_tool_invalid_scope_is_message(self):
+        """A bad scope is validated in the handler, not raised."""
+        out = mcp_server.call_tool(self.con, "code_dupes", {"scope": "bogus"})
+        self.assertIn("scope must be one of", out)
+
+    def test_mcp_tool_k_truncates_and_notes(self):
+        """k caps the pairs; the remainder is noted (scope all has several)."""
+        out = mcp_server.call_tool(
+            self.con, "code_dupes", {"scope": "all", "k": 1})
+        self.assertIn("more; raise k", out)
 
 
 if __name__ == "__main__":

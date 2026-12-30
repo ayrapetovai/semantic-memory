@@ -303,8 +303,9 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertIn("files", stats)
         self.assertIn("symbols with a vector", stats)
         # 13 + batch, plus Phase 5 topics_list and facts_list, plus text_search,
-        # plus P2.4 recall, plus P4.1 decisions_for, plus P4.3 review_brief.
-        self.assertEqual(len(mcp_server.TOOLS), 20)
+        # plus P2.4 recall, plus P4.1 decisions_for, plus P4.3 review_brief,
+        # plus P13 code_dupes.
+        self.assertEqual(len(mcp_server.TOOLS), 21)
         self.assertEqual({"facts_list", "topics_list", "text_search"}
                          - {t["name"] for t in mcp_server.TOOLS}, set())
 
