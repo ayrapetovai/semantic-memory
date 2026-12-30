@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Usefulness T4 driver: async rebuild contract (F6)**:
+  `bench/usefulness_stale.py` expected the pre-P11 synchronous
+  `index_rebuild` (grepped the response for "rebuilt") and re-searched
+  mid-rebuild, so its verdict FAILed with the product behaving per contract.
+  The driver now polls `index_stats` until the indexing line clears
+  (bounded, 60 s) and grades the async shape ("started in background");
+  the T4 rubric notes that progress reads do not count against the
+  5-call discovery budget. Re-run verdict: PASS (polls=1). Product code
+  untouched; the 2026-12-30 Mode B sweep (11/11) is recorded in
+  `bench/usefulness.md`.
+
 - **Markdown section index (P8)**: `.md` files join the symbol index — one
   ATX heading outside a fenced code block = one `section` symbol, extent
   heading-to-next-same-or-higher-heading (EOF when none), fence state

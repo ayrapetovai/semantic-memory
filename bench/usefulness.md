@@ -144,7 +144,10 @@ memory)
 3. re-run the same `code_search` → the output must carry the stale marker and
    `index_rebuild` guidance; then `index_rebuild(path="src/service.py")` +
    re-search → `metrics` is found and the last output has **no** stale marker
-   for `src/service.py`.
+   for `src/service.py`. Since P11 the rebuild is async: the call
+   acknowledges a background start and the driver polls `index_stats` until
+   the indexing line clears before re-searching — progress reads are not
+   discovery calls and do not count against the budget.
 - mustContain: `stale`, `index_rebuild`, `metrics`
 - maxCalls: 5
 
@@ -643,3 +646,95 @@ top-k). decisions recall/precision 1.0 (MRR 0.833), code recall/precision 1.0
 (MRR 0.972) — identical to the P4.3 baseline (`sym_fts` untouched); nonsense
 0; warm recall p95 4–9 ms across repeated runs (gate < 200 ms; the interleave
 adds ≤3 FTS passes over a hundreds-of-rows corpus, measured not assumed).
+
+### 2026-12-30 — P8–P12 sweep (Qwen3 + GPU + markdown sections + async rebuild, Mode B)
+
+Tree: P8–P12 as shipped (HEAD `337638b`) — Qwen3-Embedding-0.6B default with
+GPU auto-detect (P10), streaming index writes (P9), light unit tests (P12),
+async `index_rebuild` + progress key + staleness note (P11), markdown section
+index (P8). 20-tool surface unchanged. Session B root:
+`C:\Users\Artem\AppData\Local\Temp\sm-usefulness-p_l_cy5y` (fresh fixture
+copy; T4 on its own copy through an ad-hoc async driver — see F6). Session A
+root: the repo itself. Task order per the rubric: T6, T7, T8-recall, T10,
+T11-decisions (batch 1); T8 `text_search` + T11 `file_read` batch (batch 2);
+T5 (batch 3); session A: T1, T2, T3-recall, T9 batch, then T3's
+`text_search` — the agent reacts to each output, as Mode B requires. T10 ran
+before any "staging" write. Run-time corpus: the real-repo memory before this
+entry (38 active bullets, incl. the P9/P11 records).
+
+| Task | Verdict | Calls | Evidence |
+|---|---|---|---|
+| T1 recall one-shot | **PASS** (hard gate) | 1 | one `recall`: `#semantic-memory:14` (Large-index vector policy) at rank 1 **and** `_rank`/`clear_vector_cache`/`_exceeds_cache_budget` in `semantic_memory/search.py` |
+| T2 vocabulary gap | **PASS** | 1 | `recall` returned `#memory-hygiene:3` "facts.add redacts credentials before writing..." with `links: semantic_memory/facts.py`; code side `facts.py:42-46 redact` |
+| T3 exact env knob | **PASS** | 2 | `recall` fact `#semantic-memory:14` supplies `SEMANTIC_MEMORY_VEC_STREAM_ROWS` (F4 chain); `text_search` pinned `semantic_memory/config.py:76` (12 matches in 5 files — line moved 71→76 with P2.3-era edits, matches counted as usual) |
+| T4 stale flow | **PASS** (async contract; F6) | 5 + polls | ad-hoc driver (`sm_t4_async.py`, outside the repo): pre-edit `serve ... port=8080` (via=both sim 0.74); post-edit `[stale: file changed]` + `index_rebuild(path='src/service.py')` guidance; rebuild acknowledged "index started in background: 1 file(s), mode partial — poll index_stats for progress"; `index_stats` poll showed `indexing: 0/1 files · pid · 0.8s elapsed`, second poll clean (13/13 vectors); post-rebuild `port=9090` fresh, `metrics` at 27-29; step-5 search found `metrics` (sim 0.73). Verdict PASS (stale=True guidance=True started=True fresh=True metrics=True) |
+| T5 write/read round trip | **PASS** | 2 | `facts_add` → `#decisions:6` "(2026-12-30) The staging deploy window is Tuesday 14:00 UTC..." at rank 1 (chat fact tags along as weak "deploy" hit, 0.0161); bullet on disk with the date |
+| T6 superseded history | **PASS** | 1 | only `#decisions:2` (venv + requirements.txt, "pipenv is not used") as the answer; no "We use pipenv". Governance fact rides along as weak fts hit (0.0161) — bounded corpus noise as every run; the code side now also shows `README.md:1-7 [section]` — P8 markdown visible live |
+| T7 fact links | **PASS** | 1 | the compound query split into two subqueries; both expected bullets in one call: `api/service.py` bullet (`#decisions:3`) → `links: ["src/api/service.py"]` (unique suffix); `load_config was refactored` bullet (`#decisions:4`) → **no** links (ambiguous basename, dropped) |
+| T8 coverage layer | **PASS** | 2 | `recall` fact `#decisions:5` carrying `links: config/app.yaml` at rank 1; `text_search` → `config/app.yaml:4: log_level: debug` |
+| T9 batch call graph + decision | **PASS** (hard gate) | **1** | one `batch`: callers of `search_facts` (19 sites incl. `mcp_server.py:946 _h_facts_search`, `bridge.py:95`, `cli.py:204/225`) + the compound facts query — interleave order `#semantic-memory:18`, `#measurement:8`, `#semantic-memory:5`, `#semantic-memory:21`, `#semantic-memory:1`: `#measurement:8` "Recall floor: keep `MIN_VECTOR_SIM` at 0.45" at rank 2 of the first facts call — the structural P7 guarantee holds on the Qwen3 corpus |
+| T10 nonsense resistance | **PASS** (hard gate) | 1 | OOV question → both sections empty + `Nothing matches '...' in memory or code`; no `(score` hits; the markdown-indexed tree changes nothing about OOV resistance |
+| T11 decision compliance | **PASS** | 4 of 4 | rubric policy: one batch `decisions_for` per file — `src/retry.py` governed by `#governance:1` (exponential backoff), `src/limits.py` by `#governance:2` (rate limiter never bypassed); the superseded fixed-delay bullet is never returned. Second batch: `file_read` both files. Final answer: `retry_call` violates the backoff decision — fixed `time.sleep(1)` between attempts (`retry.py:12`, docstring "one-second pause"); `RateLimiter.allow` is the single entry point with nothing bypassing it, so `src/limits.py` complies |
+
+Score: **11/11** — all three hard gates pass; every task's call count is
+identical to the P7 re-run (T1 1, T2 1, T3 2, T4 5, T5 2, T6 1, T7 1, T8 2,
+T9 1, T10 1, T11 4). The P8–P12 machinery changed no ranking outcome.
+
+Observations:
+
+- **F6 — `usefulness_stale.py` is stale against the P11 async contract.**
+  The driver's `rebuilt_3` check greps the rebuild response for "rebuilt";
+  P11 made `index_rebuild` return "index started in background ... poll
+  index_stats" and run in a worker thread, so the driver's immediate
+  post-rebuild search ran mid-rebuild and the verdict came back
+  FAIL (rebuilt=False fresh=False metrics=False) with the product behaving
+  exactly as designed. The ad-hoc async driver (poll `index_stats` until the
+  indexing line clears, then re-search) passes on the same fixture: the
+  stale marker, the guidance, the progress line and the fresh result are all
+  there. This is a harness fix, not a product finding — the driver owes the
+  rubric a poll loop (and its call count should note that `index_stats`
+  polls are progress reads, not discovery calls; the 5 discovery calls are
+  unchanged). **Resolved the same day (owner sign-off):**
+  `usefulness_stale.py` now polls `index_stats` until the indexing line
+  clears (bounded, 60 s) and grades the async shape ("started in
+  background" instead of "rebuilt"); the T4 rubric carries the async note.
+  Re-run on the same fixture: verdict PASS (polls=1), transcript
+  `t4-fixed.txt`.
+- **P8 markdown is live in every session.** Fixture `README.md:1-7
+  [section]` rides along in T4/T6 code hits; session A's T1/T2 return
+  `README.md`/`PLAN.md` sections alongside code symbols (`PLAN.md:1-887` is
+  the file's single H1 extent). Decision docs and registries are now part of
+  code search's answer space, and nothing in the rubric regressed on it.
+- **P9/P11 are observable in T4's transcript**: the background-start
+  acknowledgement, `indexing: 0/1 files · mode partial · pid · 0.8s elapsed`
+  from a second connection's `index_stats`, and the `index: 1 stale file —
+  consider index_rebuild()` note under results. The async contract is what a
+  caller sees, not just what tests pin.
+- **Qwen3 lifted the facts metrics without touching the gates' shape**:
+  facts recall/precision 1.0 and MRR **1.0** (P7: 0.927); decisions
+  1.0/1.0 (MRR 0.833), code 1.0/1.0 (MRR 0.972) unchanged; warm recall p95
+  0.0224 s on GPU (gate < 0.20 s). T9's rank-2 interleave survived the model
+  swap — the guarantee is structural (per-subquery slots), as designed.
+- **Fact text carries the "Decision stream ::" heading prefix** in every hit
+  (`facts.py:113`) — pre-existing behaviour, visible in these transcripts;
+  the rubric regexes are unaffected. Noted because it reads oddly next to
+  older run-log quotes that trimmed it.
+- **Bounded noise unchanged**: governance facts ride T6/T8 recalls (0.0161),
+  the chat fact tags T5 (0.0161); no expected fact displaced anywhere.
+
+Transcripts: `C:\Users\Artem\AppData\Local\Temp\opencode\usefulness-p8\` —
+`session-b1.txt` (T6/T7/T8-recall/T10/T11-decisions), `session-b2.txt`
+(T8 `text_search`, T11 `file_read` batch), `session-b3.txt` (T5),
+`session-a1.txt` + `session-a2.txt` (T1/T2/T3/T9 + T3's `text_search`),
+`t4.txt` (the stale driver's FAIL transcript — F6 evidence), `t4-async.txt`
+(the ad-hoc async driver's PASS transcript), `t4-fixed.txt` (the patched
+repo driver's PASS transcript), `b1–b3/a1/a2.jsonl` (the exact request
+batches), `sm_t4_async.py` (the ad-hoc driver). Verdicts reproducible by
+re-running the commands in "Reproducing" against a fresh `--new-fixture`
+root (T4 via the repo driver — patched for the async contract).
+
+Gates at run time: `ruff check .` clean; 335 unit tests OK;
+`bench.test_quality` + `bench.test_greptasks` 17 OK; bench metrics: facts
+recall/precision/MRR 1.0/1.0/1.0 (noise@k 0.435, reported), decisions
+1.0/1.0 (MRR 0.833), code 1.0/1.0 (MRR 0.972), warm recall p95 0.0224 s —
+all green. P8–P12 complete; F6 patched the same day — no open threads.

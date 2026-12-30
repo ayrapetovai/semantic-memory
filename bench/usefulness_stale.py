@@ -9,12 +9,18 @@ the middle:
   2. the script edits src/service.py            -> the developer, mid-session
      (default port 8080 -> 9090, new metrics() function)
   3. code_search again                          -> stale marker + index_rebuild
-  4. index_rebuild(path="src/service.py")       -> mid-session refresh
-  5. code_search again, then "metrics endpoint" -> fresh lines, no stale marker
+  4. index_rebuild(path="src/service.py")       -> P11 async contract: the call
+     acknowledges a background start; the driver polls index_stats (the
+     documented progress surface) until the indexing line clears, then
+     code_search again -> fresh lines, no stale marker
+  5. code_search "metrics endpoint"             -> the new symbol is found
 
 Every response is printed as it arrives. The temp fixture copy is removed at
 the end; the exit code is 0 when the flow behaved as the scenario expects
-(stale marker present in step 3, absent in step 5, metrics found).
+(stale marker present after the edit, guidance present, rebuild acknowledged,
+post-rebuild search fresh, metrics found). The index_stats polls are progress
+reads, not discovery calls — the rubric's 5-call budget counts the discovery
+calls only.
 """
 
 import json
@@ -23,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 BENCH = os.path.dirname(os.path.abspath(__file__))
 FIXTURE = os.path.join(BENCH, "fixtures", "usefulness_root")
@@ -84,6 +91,20 @@ def main():
         step("2. post-edit search (stale expected)", "code_search",
              {"query": QUERY, "k": 3})
         step("3. mid-session rebuild", "index_rebuild", {"path": "src/service.py"})
+        # P11: the rebuild runs in a background worker thread; index_stats is
+        # the documented progress surface. Poll until the indexing line
+        # clears (bounded), then search again — searching mid-rebuild would
+        # race the worker instead of testing the flow.
+        polls = 0
+        deadline = time.time() + 60
+        while True:
+            step("poll %d" % polls, "index_stats", {})
+            if "indexing:" not in state["texts"]["poll %d" % polls]:
+                break
+            polls += 1
+            if time.time() >= deadline:
+                break
+            time.sleep(1.0)
         step("4. post-rebuild search", "code_search", {"query": QUERY, "k": 3})
         step("5. new symbol search", "code_search",
              {"query": "metrics endpoint", "k": 3})
@@ -97,14 +118,16 @@ def main():
 
     stale_2 = "stale" in state["texts"]["2. post-edit search (stale expected)"]
     guidance_2 = "index_rebuild" in state["texts"]["2. post-edit search (stale expected)"]
-    rebuilt_3 = "rebuilt" in state["texts"]["3. mid-session rebuild"]
+    # P11 async contract: the rebuild acknowledges a background start instead
+    # of reporting completion inline; completion is the poll loop's exit.
+    started_3 = "started in background" in state["texts"]["3. mid-session rebuild"]
     fresh_4 = ("stale" not in state["texts"]["4. post-rebuild search"]
                and "9090" in state["texts"]["4. post-rebuild search"])
     found_5 = "metrics" in state["texts"]["5. new symbol search"]
-    ok = stale_2 and guidance_2 and rebuilt_3 and fresh_4 and found_5
-    print("verdict: %s (stale=%s guidance=%s rebuilt=%s fresh=%s metrics=%s)"
-          % ("PASS" if ok else "FAIL", stale_2, guidance_2, rebuilt_3,
-             fresh_4, found_5))
+    ok = stale_2 and guidance_2 and started_3 and fresh_4 and found_5
+    print("verdict: %s (stale=%s guidance=%s started=%s fresh=%s metrics=%s "
+          "polls=%d)" % ("PASS" if ok else "FAIL", stale_2, guidance_2,
+                         started_3, fresh_4, found_5, polls))
     return 0 if ok else 1
 
 
