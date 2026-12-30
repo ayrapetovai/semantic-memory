@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Markdown section index (P8)**: `.md` files join the symbol index — one
+  ATX heading outside a fenced code block = one `section` symbol, extent
+  heading-to-next-same-or-higher-heading (EOF when none), fence state
+  tracked line by line; setext headings and frontmatter are out.
+  `code_search`/`file_outline`/`project_map`/`review_brief` cover
+  decision registries and docs with the same hybrid machinery as code
+  (exact-token FTS + Qwen3 vectors, dedupe, scoping, staleness); markdown
+  has no call graph, so callers/callees/references never see sections.
+  `memory/*.md` stays in `SKIP_DIRS` — the facts layer owns those files.
+  The size cap is per extension: code stays at 220 KB, markdown gets
+  `MD_MAX_FILE_BYTES` (2 MB, env `SEMANTIC_MEMORY_MD_MAX_FILE_BYTES`).
+  E2E on tg-cli: 7 markdown files → 476 sections indexed in 8.9s
+  (incremental, GPU); exact "п192" hits the registry section; a Russian
+  prose question ranks the relevant PROPOSALS.md section #1 via the
+  vector branch. Tests: 21 in test_markdown_index.py (parser extents,
+  fences, decoration, caps, env override, search surface).
+
 - **Index observability & async rebuild (P11)**: `index_rebuild` now
   returns immediately — the run happens in a background thread and
   publishes progress to `meta.index_progress` after every chunk commit

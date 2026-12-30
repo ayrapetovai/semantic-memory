@@ -194,7 +194,7 @@ retrieval logic, no tool-surface change, no plugin change.
 
 ---
 
-## P8 — Markdown section index (planned 2026-12-30 — not implemented)
+## P8 — Markdown section index (planned 2026-12-30, implemented 2026-12-30)
 
 ### Purpose and provenance
 

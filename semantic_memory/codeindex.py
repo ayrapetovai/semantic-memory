@@ -25,12 +25,16 @@ def rel(path, root):
 
 
 def _eligible_file(path):
-    """Whether a path is a code file within the indexing limits."""
+    """Whether a path is a code file within the indexing limits.
+
+    The size cap is per extension (P8 decision 4): markdown registries are
+    legitimately large prose (config.size_limit), code stays at MAX_FILE_BYTES.
+    """
     ext = os.path.splitext(path)[1].lower()
     if ext in config.SKIP_SUFFIXES or ext not in config.CODE_EXT:
         return False
     try:
-        return os.path.getsize(path) <= config.MAX_FILE_BYTES
+        return os.path.getsize(path) <= config.size_limit(ext)
     except OSError:
         return False
 

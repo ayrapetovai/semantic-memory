@@ -152,6 +152,11 @@ def parse(path, text):
     lang = language(path) or "text"
     lines = text.splitlines()
     fp = FileParse(path, lang, lines)
+    if lang == "markdown":
+        # P8: markdown has no imports and no call graph — a prose line
+        # beginning with "use " or "from " is not an import statement.
+        _parse_markdown(fp)
+        return fp
     for line in lines:
         m = IMPORT_RE.match(line)
         if m:
@@ -511,3 +516,85 @@ def _refs_only(fp):
         for m in IDENT_RE.findall(line):
             if m not in KEYWORDS:
                 fp.refs.append((m, i + 1))
+
+
+# P8: markdown sections. ATX headings only (decision 1): setext underlines and
+# YAML frontmatter are out — `---` is ambiguous between setext, frontmatter
+# and thematic break. Fences (``` / ~~~) are tracked line by line, so a
+# heading inside a code block is content, not a symbol.
+_MD_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_MD_ATX_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+_MD_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+# Paired emphasis only: an unpaired `_` inside snake_case is not decoration.
+_MD_EMPH_RES = (re.compile(r"\*\*([^*]+)\*\*"), re.compile(r"\*([^*]+)\*"),
+                re.compile(r"__([^_]+)__"),
+                re.compile(r"(?<!\w)_([^_]+)_(?!\w)"))
+
+
+def _md_heading(line):
+    """(level, text) for an ATX heading line, or None (no space after #,
+    empty heading text — none of those is a heading)."""
+    m = _MD_ATX_RE.match(line)
+    if not m:
+        return None
+    text = m.group(2).strip()
+    return (len(m.group(1)), text) if text else None
+
+
+def _md_clean(text):
+    """Heading text with markdown decoration stripped: links and images keep
+    their label, backticks and paired emphasis are removed."""
+    text = _MD_LINK_RE.sub(r"\1", text)
+    text = text.replace("`", "")
+    for rx in _MD_EMPH_RES:
+        text = rx.sub(r"\1", text)
+    return text.strip()
+
+
+def _md_headings(lines):
+    """(line, level, name, qual, sig) tuples for every ATX heading outside a
+    fence, in file order. name/qual carry no dots (decision 2: a markdown
+    heading is not a code qual); sig is the heading line verbatim."""
+    out = []
+    fence = None
+    for i, line in enumerate(lines):
+        fm = _MD_FENCE_RE.match(line)
+        if fence is not None:
+            # a closing fence repeats the opening character, at least as long
+            if fm and fm.group(1)[0] == fence[0] and len(fm.group(1)) >= len(fence):
+                fence = None
+            continue
+        if fm:
+            fence = fm.group(1)
+            continue
+        h = _md_heading(line)
+        if h:
+            level, text = h
+            name = _md_clean(text)
+            if name:
+                out.append((i + 1, level, name, name, line.strip()))
+    return out
+
+
+def _parse_markdown(fp):
+    """One heading = one section symbol (P8 decisions 1-2).
+
+    The extent runs from the heading line to the line before the next heading
+    of the same or higher level (EOF when none) — a deeper heading belongs to
+    its parent, never closes it. body is the section content capped at
+    MAX_BODY_CHARS, mirroring the python parser: the extent is the true
+    heading range, the body is what gets truncated. calls/refs stay empty —
+    markdown has no call graph, so callers/callees/references never see it.
+    """
+    lines = fp.lines
+    heads = _md_headings(lines)
+    ends = [len(lines)] * len(heads)
+    stack = []
+    for idx, (start, level, _name, _qual, _sig) in enumerate(heads):
+        while stack and level <= heads[stack[-1]][1]:
+            ends[stack.pop()] = start - 1
+        stack.append(idx)
+    for idx, (start, _level, name, qual, sig) in enumerate(heads):
+        body = "\n".join(lines[start - 1:ends[idx]])[:config.MAX_BODY_CHARS]
+        fp.symbols.append(Symbol(name, qual, "section", start, ends[idx],
+                                 sig, "", body))

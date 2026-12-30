@@ -103,7 +103,17 @@ CODE_PREVIEW_MAX_LINES = int(
 CODE_PREVIEW_MAX_TOP = int(
     os.environ.get("SEMANTIC_MEMORY_CODE_PREVIEW_MAX_TOP", "3"))
 MAX_FILE_BYTES = 220_000
+# P8: markdown gets its own, larger cap — a decision registry is legitimately
+# large prose (tg-cli's PROPOSALS.md is ~885 KB), while >220 KB *code* is
+# generated/minified junk and stays capped (decision 4).
+MD_MAX_FILE_BYTES = int(
+    os.environ.get("SEMANTIC_MEMORY_MD_MAX_FILE_BYTES", "2000000"))
 MAX_EXTENT_LINES = 400
+
+
+def size_limit(ext):
+    """Per-extension indexing size cap (decision 4: limit-by-extension)."""
+    return MD_MAX_FILE_BYTES if ext == ".md" else MAX_FILE_BYTES
 # P9: texts per embed.embed call during indexing. Bounding the batch keeps
 # each chunk's work (and the lost work on an interrupt) small, commits stay
 # frequent enough for progress to be observable, and fastembed batching stays
@@ -169,6 +179,11 @@ CODE_EXT = {
     ".c": "c", ".h": "c", ".cpp": "cpp", ".cc": "cpp", ".cxx": "cpp",
     ".hpp": "cpp", ".rb": "ruby", ".php": "php", ".kt": "kotlin",
     ".kts": "kotlin",
+    # P8: markdown documents join the symbol index as sections (one heading
+    # = one symbol). memory/*.md stays out via SKIP_DIRS — the facts layer
+    # owns those files; this is for the rest of the tree (decision registries,
+    # docs). See codeparse._parse_markdown.
+    ".md": "markdown",
 }
 
 

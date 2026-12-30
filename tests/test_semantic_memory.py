@@ -544,7 +544,9 @@ class SemanticMemoryTest(unittest.TestCase):
     def test_parse_language_detection(self):
         self.assertEqual(codeparse.language("a.py"), "python")
         self.assertEqual(codeparse.language("a.tsx"), "typescript")
-        self.assertIsNone(codeparse.language("a.md"))
+        # P8: markdown joined the indexed languages (section symbols)
+        self.assertEqual(codeparse.language("a.md"), "markdown")
+        self.assertIsNone(codeparse.language("a.xyz"))
 
 
 class TopicListingTest(unittest.TestCase):
