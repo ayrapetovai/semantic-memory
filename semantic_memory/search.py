@@ -1191,6 +1191,9 @@ def stats(con, freshness=True, deep=False):
     unindexed = _unindexed_files(con, root) if deep and root else None
     oldest, newest = con.execute(
         "SELECT MIN(indexed_at), MAX(indexed_at) FROM file").fetchone()
+    # P11: an in-flight run is visible to every process through its meta key;
+    # a dead pid makes the key stale (indexing: null), the data stays for forensics.
+    prog, live = codeindex.progress_read(con)
     return {"facts": facts, "symbols": syms, "files": files, "calls": calls,
             "languages": {lang: n for lang, n in by_lang},
             # coverage, not availability: the model can be installed while the
@@ -1204,6 +1207,12 @@ def stats(con, freshness=True, deep=False):
             # P10: the execution provider the model actually uses (None until
             # the first embed of this process) — "did this index run on GPU?"
             "embedProvider": embed.provider(),
+            # P11: run observability — the progress dict while a run is live
+            # (null when idle or the run died), its elapsed seconds, and the
+            # last recorded background-run error (null when none)
+            "indexing": prog if live else None,
+            "indexingElapsedS": codeindex.progress_elapsed_s(prog) if live else None,
+            "indexError": codeindex.error_read(con),
             "root": root,
             "dbPath": db_path,
             "dbBytes": _file_size(db_path),

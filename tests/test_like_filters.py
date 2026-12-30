@@ -48,6 +48,10 @@ def axb():
 class LikeFilterTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        # re-set at run time, not just at import: discover imports every
+        # module before running any, and a later module's import-time write
+        # would otherwise point this class at another module's database
+        os.environ["SEMANTIC_MEMORY_DB"] = os.path.join(_TMP, "index.db")
         os.makedirs(os.path.join(_TMP, "src"))
         for name, text in (("a_b.py", LOADER), ("axb.py", LOADER),
                            ("variants.py", VARIANTS)):

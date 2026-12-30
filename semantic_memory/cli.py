@@ -103,11 +103,13 @@ def main(argv=None):
             if args.arg:
                 paths = codeindex.index_targets(rt, args.arg)
                 files, symbols, changed = codeindex.index_paths(
-                    con, rt, paths, force=args.force, progress=_progress)
+                    con, rt, paths, force=args.force, progress=_progress,
+                    publish=True)
                 removed = []
             else:
                 files, symbols, changed, removed = codeindex.index_root(
-                    con, rt, force=args.force, progress=_progress)
+                    con, rt, force=args.force, progress=_progress,
+                    publish=True)
         except ValueError as exc:
             print(str(exc))
             return 1
@@ -125,6 +127,15 @@ def main(argv=None):
               % ("on" if st["embedded"] else "off",
                  st.get("embedProvider") or "-", st["vector_coverage"],
                  st["vectorMode"], config.MODEL_NAME))
+        if st.get("indexing"):
+            prog = st["indexing"]
+            print("indexing: %s/%s files · mode %s · pid %s · elapsed %ss"
+                  % (prog.get("done_files"), prog.get("total_files"),
+                     prog.get("mode"), prog.get("pid"),
+                     st.get("indexingElapsedS")))
+        if st.get("indexError"):
+            err = st["indexError"]
+            print("index error: %s (%s)" % (err.get("message"), err.get("time")))
         print("db: %s · %d bytes · wal %d · shm %d"
               % (st["dbPath"] or "(memory)", st["dbBytes"], st["walBytes"], st["shmBytes"]))
         print("head: %s · %s" % (st["indexHead"] or "(none)",

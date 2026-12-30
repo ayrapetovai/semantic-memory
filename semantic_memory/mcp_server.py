@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sys
+import threading
 
 from . import codeindex, codeparse_ts, config, db, embed, facts, freshness, search, textsearch
 
@@ -293,15 +294,19 @@ TOOLS = [
     {"name": "index_rebuild",
      "description": "Rebuild the code index under the project root (changed files) or "
                     "completely (force=true). Call it after a large code change, or "
-                    "with a single file path to refresh just that file.",
+                    "with a single file path to refresh just that file. Runs in the "
+                    "background and returns immediately; poll index_stats for "
+                    "progress. A run already in flight is not duplicated.",
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "File or directory for a partial rebuild."},
          "force": {"type": "boolean", "description": "Full rebuild, including embeddings."}}}},
     {"name": "index_stats",
      "description": "Index state: counts, parser mode (tree-sitter or heuristics), "
                     "vector-search mode (cached/streaming/off), database size, "
-                    "stored head/time, and optional freshness/deep checks. Use it to "
-                    "check index freshness before trusting symbol results.",
+                    "stored head/time, embedding provider, in-flight rebuild "
+                    "progress (indexing/indexingElapsedS), and optional "
+                    "freshness/deep checks. Use it to check index freshness "
+                    "before trusting symbol results.",
      "inputSchema": {"type": "object", "properties": {
          "freshness": {"type": "boolean", "default": True,
                        "description": "Check indexed files for stale or missing changes "
@@ -618,6 +623,26 @@ def _exact_key_hint(query, hits):
     return _EXACT_KEY_HINT
 
 
+def _index_stale_note(con):
+    """Index-level staleness note for the read paths (P11 decision 3).
+
+    The per-hit lines from freshness.stale_report only cover files that were
+    hit; this counts the whole index so a search whose hits happen to be
+    fresh still tells the model the index has drifted. Soft by design: the
+    note never turns into an error — stale results beat no results, and the
+    model decides whether to rebuild.
+    """
+    rt = root()
+    if not rt:
+        return None
+    counts = freshness.summarize(con, rt)
+    n = (counts.get("staleFiles") or 0) + (counts.get("missingFiles") or 0)
+    if n <= 0:
+        return None
+    return ("index: %d stale file%s — consider index_rebuild() to refresh"
+            % (n, "" if n == 1 else "s"))
+
+
 def _h_code_search(con, args):
     query = args.get("query", "")
     preview = _code_preview_args(args, bool(args.get("compact")))
@@ -667,6 +692,10 @@ def _h_code_search(con, args):
         [s.get("freshness") for s in hits])
     parts.extend(stale_lines)
     data = {"query": query, "hits": hits, "stale": stale}
+    note = _index_stale_note(con)
+    if note:
+        parts.append(note)
+        data["indexNote"] = note
     hint = _exact_key_hint(query, hits)
     if hint:
         parts.append(hint)
@@ -971,6 +1000,10 @@ def _h_recall(con, args):
     else:
         parts.append("  none — rephrase, or use text_search for exact literals")
     data = {"query": query, "facts": fact_hits, "code": code_hits, "stale": stale}
+    note = _index_stale_note(con)
+    if note:
+        parts.append(note)
+        data["indexNote"] = note
     if not fact_hits and not code_hits:
         msg = ("Nothing matches %r in memory or code — rephrase, or "
                "write the decision down with facts_add." % query)
@@ -1172,21 +1205,73 @@ def _h_memory_lint(con, args):
     return ToolResult(report, "\n".join(lines))
 
 
+def _rebuild_worker(db_path, root_dir, paths, force, advance):
+    """The background half of index_rebuild: its own connection (the tool's
+    belongs to the request thread and must not be shared), progress published
+    per chunk by index_paths, and a failure recorded in meta instead of dying
+    silently with the thread (decision 6)."""
+    con = db.connect(db_path)
+    try:
+        codeindex.index_paths(con, root_dir, paths, force=force,
+                              advance_parser_gen=advance, publish=True)
+    except Exception as exc:
+        try:
+            codeindex.error_record(con, exc)
+        except Exception:
+            pass  # the run is lost either way; stats must not throw on report
+    finally:
+        con.close()
+
+
 def _h_index_rebuild(con, args):
+    """Async rebuild with a single-runner guard (P11 decision 4).
+
+    The run happens in a daemon thread; this call returns as soon as the
+    progress key is seeded. A second call while a live run exists is
+    refused with its progress; a dead-pid key means an interrupted run —
+    it is cleared and the new run resumes over the committed chunks (P9).
+    """
     sub = args.get("path")
     try:
-        paths = codeindex.index_targets(root(), sub)
+        paths = list(codeindex.index_targets(root(), sub))
     except ValueError as exc:
         msg = str(exc)
         return ToolResult({"path": sub, "message": msg}, msg)
     force = bool(args.get("force"))
-    files, symbols, changed = codeindex.index_paths(
-        con, root(), paths, force=force, advance_parser_gen=not sub)
-    return ToolResult({"path": sub, "files": files, "symbols": symbols,
-                       "changed": changed},
-                      "Index: %d files, %d symbols, %d rebuilt (%s)." % (
-                          files, symbols, len(changed),
-                          ", ".join(changed[:12]) or "no changes"))
+    prog, live = codeindex.progress_read(con)
+    if live:
+        msg = ("already indexing: %s/%s files done — poll index_stats "
+               "for progress" % (prog.get("done_files"),
+                                 prog.get("total_files")))
+        return ToolResult({"started": False, "indexing": prog,
+                           "message": msg}, msg)
+    advance = not sub
+    mode = "full" if advance else "partial"
+    codeindex.progress_start(con, len(paths), mode)
+    codeindex.error_clear(con)
+    db_path = search._db_main_path(con)
+    if db_path is None:
+        # A :memory: database cannot be shared with another thread's
+        # connection: run inline so the tool still indexes something.
+        try:
+            codeindex.index_paths(con, root(), paths, force=force,
+                                  advance_parser_gen=advance, publish=True)
+        except Exception as exc:
+            codeindex.error_record(con, exc)
+            return ToolResult({"started": False, "message": str(exc)},
+                              str(exc))
+        return ToolResult({"started": True, "path": sub, "files": len(paths),
+                           "mode": mode, "inline": True},
+                          "Index: %d file(s) indexed inline (:memory: db)."
+                          % len(paths))
+    worker = threading.Thread(target=_rebuild_worker,
+                              args=(db_path, root(), paths, force, advance),
+                              daemon=True)
+    worker.start()
+    msg = ("index started in background: %d file(s), mode %s — poll "
+           "index_stats for progress" % (len(paths), mode))
+    return ToolResult({"started": True, "path": sub, "files": len(paths),
+                       "mode": mode}, msg)
 
 
 def _h_index_stats(con, args):
@@ -1208,6 +1293,16 @@ def _h_index_stats(con, args):
                 st["vectorMode"],
                 "".join("\n  " + w for w in warnings)))
     extra = []
+    if st.get("indexing"):
+        prog = st["indexing"]
+        extra.append("  indexing: %s/%s files · mode %s · pid %s · %ss elapsed"
+                     % (prog.get("done_files"), prog.get("total_files"),
+                        prog.get("mode"), prog.get("pid"),
+                        st.get("indexingElapsedS")))
+    if st.get("indexError"):
+        err = st["indexError"]
+        extra.append("  last index run failed: %s (%s)"
+                     % (err.get("message"), err.get("time")))
     if st["staleFiles"] or st["missingFiles"]:
         extra.append("  freshness: %d stale · %d missing; "
                      "call index_rebuild() to refresh"

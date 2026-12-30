@@ -7,6 +7,7 @@ sha256 changed; a deleted file is dropped from the index.
 
 import datetime
 import hashlib
+import json
 import os
 import subprocess
 
@@ -96,6 +97,140 @@ def index_targets(root, sub=None):
 def _now_iso():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(
         timespec="seconds").replace("+00:00", "Z")
+
+
+# P11 observability: an in-flight run publishes its progress to meta after
+# every chunk commit, so any process (MCP server, CLI, ad-hoc script) can
+# read it through WAL while the run is going; the key is deleted when the
+# run completes. A key whose pid is dead means the run died mid-way: the
+# committed chunks are durable (P9) and the next run resumes by hash.
+PROGRESS_KEY = "index_progress"
+ERROR_KEY = "index_error"
+
+
+def pid_alive(pid):
+    """Whether a pid recorded in a progress key still belongs to a live process.
+
+    Pid reuse can in principle resurrect a dead key as "live"; the window is
+    tiny and the cost of a duplicate run is one wasted pass, so liveness is
+    checked, not guaranteed.
+    """
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        # PROCESS_QUERY_LIMITED_INFORMATION (0x1000) suffices for the exit
+        # code query; STILL_ACTIVE is 259. The handle types must be declared:
+        # ctypes' default c_int restype would truncate a 64-bit HANDLE.
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = (ctypes.c_ulong, ctypes.c_bool,
+                                         ctypes.c_ulong)
+        kernel32.GetExitCodeProcess.argtypes = (
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong))
+        kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+        handle = kernel32.OpenProcess(0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return False
+            return code.value == 259
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # the process exists, it just is not ours
+    except OSError:
+        return False
+    return True
+
+
+def progress_start(con, total, mode):
+    """Publish the initial progress key of a run about to start.
+
+    The write doubles as the single-runner guard seed: it lands before the
+    background thread exists, so a second request cannot slip between
+    "decided to run" and "first chunk committed".
+    """
+    prog = {"done_files": 0, "total_files": total, "started_at": _now_iso(),
+            "mode": mode, "pid": os.getpid()}
+    db.meta_set(con, PROGRESS_KEY, json.dumps(prog))
+    con.commit()
+    return prog
+
+
+def progress_read(con):
+    """(progress dict, live flag) for the current key.
+
+    (None, False) when no key; a key with a dead pid keeps its data but
+    reports live=False — the run died, the key is stale, not live.
+    """
+    raw = db.meta_get(con, PROGRESS_KEY)
+    if not raw:
+        return None, False
+    try:
+        prog = json.loads(raw)
+    except ValueError:
+        return None, False
+    if not isinstance(prog, dict):
+        return None, False
+    return prog, pid_alive(prog.get("pid"))
+
+
+def progress_clear(con):
+    """Delete the progress key (run completed, or a dead key being replaced)."""
+    con.execute("DELETE FROM meta WHERE k = ?", (PROGRESS_KEY,))
+    con.commit()
+
+
+def progress_elapsed_s(prog):
+    """Seconds since the run's started_at, or None when the stamp is unusable."""
+    if not prog or not prog.get("started_at"):
+        return None
+    try:
+        started = datetime.datetime.fromisoformat(
+            str(prog["started_at"]).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=datetime.timezone.utc)
+    delta = (datetime.datetime.now(datetime.timezone.utc) - started).total_seconds()
+    return round(delta, 1) if delta > 0 else 0.0
+
+
+def error_record(con, exc):
+    """Record a failed run: the progress key goes, the error stays for stats."""
+    con.execute("DELETE FROM meta WHERE k = ?", (PROGRESS_KEY,))
+    db.meta_set(con, ERROR_KEY,
+                json.dumps({"message": str(exc), "time": _now_iso()}))
+    con.commit()
+
+
+def error_read(con):
+    """The last recorded run error as a dict, or None."""
+    raw = db.meta_get(con, ERROR_KEY)
+    if not raw:
+        return None
+    try:
+        err = json.loads(raw)
+    except ValueError:
+        return None
+    return err if isinstance(err, dict) else None
+
+
+def error_clear(con):
+    """Drop a recorded error (a new run starts clean)."""
+    con.execute("DELETE FROM meta WHERE k = ?", (ERROR_KEY,))
+    con.commit()
 
 
 def _parser_stale(con):
@@ -256,7 +391,7 @@ def _write_parsed_file(con, entry, span_start, all_vec, indexed_at):
 
 
 def index_paths(con, root, paths, force=False, advance_parser_gen=False,
-                progress=None):
+                progress=None, publish=False):
     """Index the given files, skipping unchanged ones. Returns (files, symbols, changed).
 
     A parser-generation mismatch forces a reparse even when a file's hash is
@@ -271,6 +406,12 @@ def index_paths(con, root, paths, force=False, advance_parser_gen=False,
     one chunk — the next run resumes by hash. `progress(done, total)` is an
     optional callable (done = files written so far), used by the CLI for a
     stderr progress line; the MCP path stays silent.
+
+    P11 `publish=True` additionally writes the run's progress to
+    meta.index_progress after every chunk commit and deletes the key on
+    completion, so other processes can watch the run (decision 1). An
+    interrupted run leaves the key behind — the pid check tells readers the
+    run is dead, and the resume semantics above apply.
     """
     root = os.path.abspath(root)
     db.meta_set(con, "root", root)
@@ -303,6 +444,8 @@ def index_paths(con, root, paths, force=False, advance_parser_gen=False,
     if not parsed:
         if mark_gen:
             _mark_parser_gen(con)
+        if publish:
+            progress_clear(con)
         con.commit()
         return 0, 0, []
 
@@ -319,6 +462,23 @@ def index_paths(con, root, paths, force=False, advance_parser_gen=False,
     file_ptr = 0
     reported = -1
     symbols = sum(count for _, count in spans)
+    mode = "full" if advance_parser_gen else "partial"
+
+    def publish_progress(done):
+        """Refresh meta.index_progress; keeps the run's original start time."""
+        if not publish:
+            return
+        started = None
+        raw = db.meta_get(con, PROGRESS_KEY)
+        if raw:
+            try:
+                started = json.loads(raw).get("started_at")
+            except ValueError:
+                started = None
+        db.meta_set(con, PROGRESS_KEY, json.dumps(
+            {"done_files": done, "total_files": total,
+             "started_at": started or _now_iso(),
+             "mode": mode, "pid": os.getpid()}))
 
     def write_ready(limit):
         """Write every parsed file whose symbols all fit in the embedded prefix."""
@@ -330,6 +490,8 @@ def index_paths(con, root, paths, force=False, advance_parser_gen=False,
             file_ptr += 1
 
     try:
+        publish_progress(0)
+        con.commit()
         for c0 in range(0, len(texts), config.EMBED_CHUNK):
             c1 = min(c0 + config.EMBED_CHUNK, len(texts))
             chunk = texts[c0:c1]
@@ -341,6 +503,7 @@ def index_paths(con, root, paths, force=False, advance_parser_gen=False,
                 for j, vec in enumerate(vecs):
                     all_vec[c0 + j] = vec
             write_ready(c1)
+            publish_progress(file_ptr)
             con.commit()
             if progress is not None and file_ptr != reported:
                 reported = file_ptr
@@ -348,6 +511,8 @@ def index_paths(con, root, paths, force=False, advance_parser_gen=False,
         # Files without symbols never enter a chunk; flush them here.
         write_ready(len(texts))
         con.commit()
+        if publish:
+            progress_clear(con)
         if progress is not None and file_ptr != reported:
             progress(file_ptr, total)
     except (Exception, KeyboardInterrupt):
@@ -420,16 +585,18 @@ def symbols_without_vectors(con):
         " WHERE v.id IS NULL").fetchall()]
 
 
-def index_root(con, root, force=False, progress=None):
+def index_root(con, root, force=False, progress=None, publish=False):
     """Full walk of the root; embeddings are recomputed only for files that changed.
 
     `progress(done, total)` is forwarded to the main indexing pass (the
     vector-recovery pass stays silent — it is a repair tail, not a run).
+    `publish` likewise covers only the main pass: the repair tail must not
+    resurrect a progress key the main run just cleared.
     """
     paths = iter_code(root)
     files, symbols, changed = index_paths(
         con, root, paths, force=force, advance_parser_gen=True,
-        progress=progress)
+        progress=progress, publish=publish)
     stored = {p for (p,) in con.execute("SELECT path FROM file").fetchall()}
     removed = sorted(stored - {rel(p, root) for p in paths})
     for rp in removed:

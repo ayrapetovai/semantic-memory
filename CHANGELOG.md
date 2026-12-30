@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- **Index observability & async rebuild (P11)**: `index_rebuild` now
+  returns immediately — the run happens in a background thread and
+  publishes progress to `meta.index_progress` after every chunk commit
+  (P9 substrate), readable from any process through WAL. `index_stats`
+  and `cli stats` grow `indexing` (done/total files, mode, pid, elapsed
+  seconds; null when idle), `indexingElapsedS` and `indexError`. A
+  second `index_rebuild` while a live run exists is refused with that
+  run's progress (single-runner guard, pid liveness check); a dead-pid
+  key means an interrupted run — the next call clears it and resumes
+  over the committed chunks by hash. A failed background run clears the
+  progress key and records `meta.index_error` instead of dying silently.
+  `code_search`/`recall` add an index-level staleness note
+  (`index: N stale files — consider index_rebuild()`) on top of the
+  per-hit hints; searches never error on staleness. Tool count stays
+  20. E2E on tg-cli: async start in 0.02s, guard refused the duplicate,
+  progress polled from a second connection and from `cli stats` in a
+  third process, mid-run search answered, key cleared on completion.
+  Unit tests: 7 in test_index_observability.py (stubbed embed);
+  test_freshness adapted to the async tool (waits for the run).
+  Test-harness fix found on the way: test_like_filters and
+  test_token_efficiency read SEMANTIC_MEMORY_DB at run time after
+  import-time writes — a later module's import could point either at
+  the other's database; both now re-set the env in setUpClass.
+
 - **Bench: greptasks grep-side fixed on Windows**: rg prints paths as
   `.\dir\file` (backslashes, `.\` prefix) on Windows; the harness regex
   stripped only the `./` (slash) prefix, so `.\` survived and the

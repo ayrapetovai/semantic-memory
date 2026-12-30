@@ -587,6 +587,18 @@ when it starts, so edits made while the server was down are already in place
 before the first query. Staleness only arises inside a long-lived session,
 where files change after indexing — the normal MCP deployment shape — and
 `index_rebuild(path=...)` is the in-session refresh that needs no restart.
+`index_rebuild` is async (P11): the call returns immediately, the run
+happens in a background thread, and progress lands in the database as
+`meta.index_progress` after every chunk commit, so any process can read it
+through WAL. `index_stats` (and `semantic-memory stats`) show `indexing`
+(done/total files, mode, pid, elapsed seconds) while a run is in flight and
+`indexError` when the last background run failed. A second `index_rebuild`
+while a live run exists is refused with that run's progress; a progress key
+with a dead pid means an interrupted run — the next call clears it and
+resumes over the committed chunks (hash-skip, P9). Searches also carry an
+index-level staleness note when the index drifted as a whole
+(`code_search`/`recall`: `index: N stale files — consider index_rebuild()`);
+they never error on staleness.
 `code_search` accepts `lang`,
 `path`, `minSim`, `useEmbed`, `fast` and `compact` (one line per hit), plus optional
 `previewLines` (1-12) and `previewTopN` (1-3): the first source lines of the top

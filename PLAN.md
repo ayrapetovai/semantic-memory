@@ -585,7 +585,7 @@ teaching fastembed to see the GPU.
   measurements (not silently relaxed).
 - Manual E2E above; the CPU-only path is proven by the unchanged suite.
 
-## P11 — Index observability & async rebuild (planned 2026-12-30 — not implemented)
+## P11 — Index observability & async rebuild (planned 2026-12-30, implemented 2026-12-30)
 
 ### Purpose and provenance
 

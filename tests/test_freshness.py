@@ -17,6 +17,7 @@ import embedstub  # noqa: E402
 
 embedstub.install()
 
+import indexwait  # noqa: E402
 from semantic_memory import codeindex, db, freshness, mcp_server, search  # noqa: E402
 
 
@@ -80,7 +81,9 @@ class FreshnessTest(unittest.TestCase):
 
         rebuilt = mcp_server.call_tool(
             self.con, "index_rebuild", {"path": "src/mod.py"})
-        self.assertIn("1 rebuilt", rebuilt)
+        # P11: the tool is async now — it returns at start; wait for the run
+        self.assertIn("index started in background", rebuilt)
+        self.assertTrue(indexwait.wait_idle(self.con))
         found = search.symbol_by_name(self.con, "target")
         self.assertFalse(found[0]["freshness"]["stale"])
         body = search.symbol_body(self.con, found[0]["id"])
@@ -148,8 +151,12 @@ class FreshnessTest(unittest.TestCase):
         self.assertEqual(1, text.count(uses_hint))
 
         # Refreshing mid-session (same connection, no restart) clears hints.
+        # The runs are async and the guard refuses a duplicate, so each
+        # rebuild must finish before the next one starts.
         mcp_server.call_tool(self.con, "index_rebuild", {"path": "src/lib.py"})
+        self.assertTrue(indexwait.wait_idle(self.con))
         mcp_server.call_tool(self.con, "index_rebuild", {"path": "src/uses.py"})
+        self.assertTrue(indexwait.wait_idle(self.con))
         text = mcp_server.call_tool(
             self.con, "code_search", {"query": "target", "useEmbed": False})
         self.assertNotIn("call index_rebuild", text)
@@ -224,6 +231,7 @@ class FreshnessTest(unittest.TestCase):
 
         mcp_server.call_tool(
             self.con, "index_rebuild", {"path": "src/new.py"})
+        self.assertTrue(indexwait.wait_idle(self.con))
         found = search.symbol_by_name(self.con, "brand_new_symbol")
         self.assertTrue(found)
         self.assertFalse(found[0]["freshness"]["stale"])
