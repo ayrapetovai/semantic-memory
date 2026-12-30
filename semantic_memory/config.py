@@ -104,6 +104,11 @@ CODE_PREVIEW_MAX_TOP = int(
     os.environ.get("SEMANTIC_MEMORY_CODE_PREVIEW_MAX_TOP", "3"))
 MAX_FILE_BYTES = 220_000
 MAX_EXTENT_LINES = 400
+# P9: texts per embed.embed call during indexing. Bounding the batch keeps
+# each chunk's work (and the lost work on an interrupt) small, commits stay
+# frequent enough for progress to be observable, and fastembed batching stays
+# efficient (per-file chunks would be too small: ~17 symbols/file on tg-cli).
+EMBED_CHUNK = 128
 # A symbol miss may inspect files the index has not seen (or has since changed),
 # but only up to these bounds. The scan runs only on a miss, never on normal search.
 MISS_SCAN_FILES = int(os.environ.get("SEMANTIC_MEMORY_MISS_SCAN_FILES", "2000"))

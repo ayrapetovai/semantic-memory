@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Streaming index writes (P9)**: the embed+write phase of `index_paths`
+  runs in chunks of `config.EMBED_CHUNK` (128 texts) instead of one
+  whole-index `embed.embed` call: each chunk embeds, writes the parsed
+  files whose symbols all fall inside the embedded prefix and commits.
+  Consequences: `cli index` reports progress (`N/M files` on stderr);
+  an interrupted run loses at most one chunk and resumes by hash —
+  committed files are skipped via the unchanged-file path; a short
+  batch drops only that chunk's vectors (the index_root re-embed pass
+  recovers them) instead of the whole run; per-chunk commits keep
+  write-lock holds short for co-processes (`busy_timeout`). On
+  interrupt the parser-generation stamp is set only when no
+  old-generation rows are stored, so resume never trusts a stale
+  parse. Pinned by `tests/test_index_streaming.py` (7 tests: chunking,
+  partial commit + resume, stale-rows-no-stamp, chunk-local vector
+  drop, progress callback, zero-symbol file flush, index_root
+  forwarding).
+
 - **Default embedding model → Qwen3-Embedding-0.6B (1024-dim)**: the
   multilingual MiniLM-L12-v2 (384) was weak cross-lingually — a Russian
   prose question against an English-identifier index fell through to

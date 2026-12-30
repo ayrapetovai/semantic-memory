@@ -198,13 +198,79 @@ def fts_text(sym):
     return "%s %s\n%s\n%s %s" % (sym.qual, sym.sig, sym.body, sym.doc, tokens)
 
 
-def index_paths(con, root, paths, force=False, advance_parser_gen=False):
+def _write_parsed_file(con, entry, span_start, all_vec, indexed_at):
+    """Write one parsed file's rows (symbols, fts, vectors, calls, refs, file).
+
+    Vectors come from all_vec at the file's span offset; a None slot means
+    the chunk that covered this symbol came back short or unavailable — the
+    row is written without a vector and index_root's re-embed pass recovers
+    it later.
+    """
+    rp, fp, digest, size, mtime_ns = entry
+    purge_file(con, rp)
+    base = file_base(con, rp)
+    for i, sym in enumerate(fp.symbols[:MAX_SYMBOLS_PER_FILE]):
+        rid = base + i + 1
+        con.execute(
+            "INSERT INTO sym (id, file, name, qual, kind, start, end, sig, doc, body)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (rid, rp, sym.name, sym.qual, sym.kind, sym.start, sym.end,
+             sym.sig, sym.doc, sym.body),
+        )
+        con.execute("INSERT INTO sym_fts (rowid, text, file, lang) VALUES (?, ?, ?, ?)",
+                    (rid, fts_text(sym), rp, fp.lang))
+        vec = all_vec[span_start + i]
+        if vec is not None:
+            con.execute("INSERT INTO sym_vec (id, emb) VALUES (?, ?)",
+                        (rid, embed.pack(vec)))
+        for call in fp.calls:
+            if call.qual == sym.qual:
+                con.execute(
+                    "INSERT INTO call (sym_id, callee, callee_qual, kind, file, line)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
+                    (rid, call.callee, call.callee_qual, call.kind, rp,
+                     call.line))
+    # Calls at module level have no owner symbol; keep them with sym_id NULL
+    # so `callers` can report them as `(module)`.
+    for call in fp.calls:
+        if call.qual is None:
+            con.execute(
+                "INSERT INTO call (sym_id, callee, callee_qual, kind, file, line)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (None, call.callee, call.callee_qual, call.kind, rp,
+                 call.line))
+    seen = set()
+    # All identifier references: a ref in an unchanged file must still be
+    # found after the definition appears in another file.
+    for name, line in fp.refs:
+        if (name, line) not in seen:
+            seen.add((name, line))
+            con.execute("INSERT INTO ref (name, file, line) VALUES (?, ?, ?)",
+                        (name, rp, line))
+    con.execute(
+        "INSERT INTO file (path, lang, lines, bytes, hash, summary, imports,"
+        " mtime_ns, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (rp, fp.lang, len(fp.lines), size, digest, summarize(fp),
+         ", ".join(fp.imports[:20]), mtime_ns, indexed_at),
+    )
+
+
+def index_paths(con, root, paths, force=False, advance_parser_gen=False,
+                progress=None):
     """Index the given files, skipping unchanged ones. Returns (files, symbols, changed).
 
     A parser-generation mismatch forces a reparse even when a file's hash is
     unchanged. Only a full-root caller should advance the stored generation;
     a partial reindex leaves the old stamp in place so other files are still
     reparsed on their next visit.
+
+    P9 streaming writes: the embed+write phase runs in chunks of
+    config.EMBED_CHUNK texts. After each chunk the files whose symbols all
+    fall inside the embedded prefix are written and committed, so progress
+    reaches the database during the run and an interrupted run loses at most
+    one chunk — the next run resumes by hash. `progress(done, total)` is an
+    optional callable (done = files written so far), used by the CLI for a
+    stderr progress line; the MCP path stays silent.
     """
     root = os.path.abspath(root)
     db.meta_set(con, "root", root)
@@ -240,72 +306,64 @@ def index_paths(con, root, paths, force=False, advance_parser_gen=False):
         con.commit()
         return 0, 0, []
 
-    texts = [embed_text(s) for _, fp, _, _, _ in parsed
-             for s in fp.symbols[:MAX_SYMBOLS_PER_FILE]]
-    vectors = embed.embed(texts)
-    if vectors is not None and len(vectors) != len(texts):
-        # vectors are attached by position, so a short batch would give later symbols
-        # the wrong vector: drop the whole batch and let index_root re-embed later
-        vectors = None
-    files = 0
-    symbols = 0
+    texts = []
+    spans = []
+    for _, fp, _, _, _ in parsed:
+        syms = fp.symbols[:MAX_SYMBOLS_PER_FILE]
+        spans.append((len(texts), len(syms)))
+        texts.extend(embed_text(s) for s in syms)
+
+    all_vec = [None] * len(texts)
     indexed_at = _now_iso()
-    for rp, fp, digest, size, mtime_ns in parsed:
-        purge_file(con, rp)
-        base = file_base(con, rp)
-        # vectors follow the order of parsed files, so a symbol takes start + i;
-        # the running counter already counts the symbols of this file.
-        start = symbols
-        for i, sym in enumerate(fp.symbols[:MAX_SYMBOLS_PER_FILE]):
-            rid = base + i + 1
-            con.execute(
-                "INSERT INTO sym (id, file, name, qual, kind, start, end, sig, doc, body)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (rid, rp, sym.name, sym.qual, sym.kind, sym.start, sym.end,
-                 sym.sig, sym.doc, sym.body),
-            )
-            con.execute("INSERT INTO sym_fts (rowid, text, file, lang) VALUES (?, ?, ?, ?)",
-                        (rid, fts_text(sym), rp, fp.lang))
-            if vectors is not None:
-                con.execute("INSERT INTO sym_vec (id, emb) VALUES (?, ?)",
-                            (rid, embed.pack(vectors[start + i])))
-            symbols += 1
-            for call in fp.calls:
-                if call.qual == sym.qual:
-                    con.execute(
-                        "INSERT INTO call (sym_id, callee, callee_qual, kind, file, line)"
-                        " VALUES (?, ?, ?, ?, ?, ?)",
-                        (rid, call.callee, call.callee_qual, call.kind, rp,
-                         call.line))
-        # Calls at module level have no owner symbol; keep them with sym_id NULL
-        # so `callers` can report them as `(module)`.
-        for call in fp.calls:
-            if call.qual is None:
-                con.execute(
-                    "INSERT INTO call (sym_id, callee, callee_qual, kind, file, line)"
-                    " VALUES (?, ?, ?, ?, ?, ?)",
-                    (None, call.callee, call.callee_qual, call.kind, rp,
-                     call.line))
-        seen = set()
-        # All identifier references: a ref in an unchanged file must still be
-        # found after the definition appears in another file.
-        for name, line in fp.refs:
-            if (name, line) not in seen:
-                seen.add((name, line))
-                con.execute("INSERT INTO ref (name, file, line) VALUES (?, ?, ?)",
-                            (name, rp, line))
-        con.execute(
-            "INSERT INTO file (path, lang, lines, bytes, hash, summary, imports,"
-            " mtime_ns, indexed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (rp, fp.lang, len(fp.lines), size, digest, summarize(fp),
-             ", ".join(fp.imports[:20]), mtime_ns, indexed_at),
-        )
-        files += 1
+    total = len(parsed)
+    file_ptr = 0
+    reported = -1
+    symbols = sum(count for _, count in spans)
+
+    def write_ready(limit):
+        """Write every parsed file whose symbols all fit in the embedded prefix."""
+        nonlocal file_ptr
+        while (file_ptr < total
+               and spans[file_ptr][0] + spans[file_ptr][1] <= limit):
+            _write_parsed_file(con, parsed[file_ptr], spans[file_ptr][0],
+                               all_vec, indexed_at)
+            file_ptr += 1
+
+    try:
+        for c0 in range(0, len(texts), config.EMBED_CHUNK):
+            c1 = min(c0 + config.EMBED_CHUNK, len(texts))
+            chunk = texts[c0:c1]
+            vecs = embed.embed(chunk)
+            if vecs is not None and len(vecs) == len(chunk):
+                # vectors are attached by position, so a short batch would
+                # give later symbols the wrong vector: drop only this
+                # chunk's vectors — index_root's re-embed pass recovers them.
+                for j, vec in enumerate(vecs):
+                    all_vec[c0 + j] = vec
+            write_ready(c1)
+            con.commit()
+            if progress is not None and file_ptr != reported:
+                reported = file_ptr
+                progress(file_ptr, total)
+        # Files without symbols never enter a chunk; flush them here.
+        write_ready(len(texts))
+        con.commit()
+        if progress is not None and file_ptr != reported:
+            progress(file_ptr, total)
+    except (Exception, KeyboardInterrupt):
+        # Interrupted run: committed chunks are durable. Stamp the parser
+        # generation only when every stored row came from this generation
+        # (not stale), so the next run resumes by hash instead of reparsing;
+        # over old-generation rows the stamp must wait for a full run.
+        if not stale and mark_gen:
+            _mark_parser_gen(con)
+            con.commit()
+        raise
     if mark_gen:
         _mark_parser_gen(con)
     db.bump_vecgen(con)
     con.commit()
-    return files, symbols, [rp for rp, _, _, _, _ in parsed]
+    return file_ptr, symbols, [rp for rp, _, _, _, _ in parsed]
 
 
 def live_name_candidates(con, root, name, limit=5):
@@ -362,11 +420,16 @@ def symbols_without_vectors(con):
         " WHERE v.id IS NULL").fetchall()]
 
 
-def index_root(con, root, force=False):
-    """Full walk of the root; embeddings are recomputed only for files that changed."""
+def index_root(con, root, force=False, progress=None):
+    """Full walk of the root; embeddings are recomputed only for files that changed.
+
+    `progress(done, total)` is forwarded to the main indexing pass (the
+    vector-recovery pass stays silent — it is a repair tail, not a run).
+    """
     paths = iter_code(root)
     files, symbols, changed = index_paths(
-        con, root, paths, force=force, advance_parser_gen=True)
+        con, root, paths, force=force, advance_parser_gen=True,
+        progress=progress)
     stored = {p for (p,) in con.execute("SELECT path FROM file").fetchall()}
     removed = sorted(stored - {rel(p, root) for p in paths})
     for rp in removed:

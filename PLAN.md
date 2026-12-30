@@ -732,6 +732,129 @@ Depends on P9 (chunks + progress base) and P10 (`embed_provider` field).
   mid-run, re-call — resume, final counts equal the clean run;
   `facts_add` during the run succeeds (no lock errors).
 
+## P12 — Light unit tests: stubbed embeddings, features only (planned 2026-12-30 — not implemented; owner-approved, runs after P9)
+
+### Purpose and provenance
+
+Origin: the Qwen3-Embedding-0.6B switch made the unit suite model-bound.
+Measured composition of the ~22 min full run (282 tests): the suite loads
+the 2.3 GB model in-process (~15-40 s, once) and pays CPU embedding
+(~0.3-0.7 s per text) in every test that indexes or searches; `tests/
+test_cli.py` alone spawns 28 `run_cli` subprocesses and each reloads the
+model from scratch. Owner decision 2026-12-30: rewrite the tests — no
+heavy calls, no performance testing in the unit suite, feature coverage
+only. Quality/latency gates stay where they already are
+(`bench/test_quality.py`, real model, run separately). Expected result:
+~2-4 min suite, zero model loads.
+
+### Design decisions (locked)
+
+1. **Deterministic fake vectors live in the package, not only in tests**:
+   new `semantic_memory/fakevec.py` — bag-of-words hashing into 64 dims
+   (each content token contributes to a few dims derived from
+   `hashlib.sha256(token)`, L2-normalised). Hashing via `hashlib`, never
+   `hash()`: Python string hashing is salted per process, so `hash()`
+   would break cross-process determinism (CLI subprocesses must produce
+   the same vectors as the in-process suite). Properties the tests rely
+   on: identical text → cos 1.0; shared token → positive cos controllable
+   by overlap; disjoint texts → cos ≈ 0 (below MIN_VECTOR_SIM).
+2. **Env hook `SEMANTIC_MEMORY_EMBED_FAKE=1` in `embed.py`** (owner
+   confirmed variant (a)): when set, `embed.embed` returns `fakevec`
+   vectors without touching fastembed; `available()` keeps reporting the
+   real install state so stats stay consistent. This is the test-support
+   hook for subprocess tests; documented as such in the module docstring.
+3. **In-process stub for the suite**: `tests/embedstub.py` with
+   `use_embed_stub()` (setUpClass installs `embed.embed = fakevec`-backed
+   stub, tearDownClass restores — the pattern test_facts_lifecycle and
+   test_index_streaming already use). Test modules that need controlled
+   cosine (thresholds, fill-test) keep hand-built stub vectors as today;
+   fakevec is the default for everything that only needs *some* vectors.
+4. **Migration order by weight**: `test_semantic_memory.py` (79 tests,
+   drop the `real(texts[0])` calls — they load the model for one text),
+   then the ranking modules (`test_search_quality`, `test_subquery_
+   coverage`, `test_dedupe`, `test_scoping`) — assertions convert from
+   model-dependent quality to stub-controlled ranking facts (same
+   branches exercised, deterministic expectations); then audit
+   `test_treesitter`/`test_text_search`/`test_calls_refs`/`test_freshness`
+   for stray real-embedding paths (parsing/FTS tests are expected to be
+   already light).
+5. **`test_cli.py` subprocesses set `SEMANTIC_MEMORY_EMBED_FAKE=1`** in
+   their env (`run_cli` helper): 28 model reloads → zero; the CLI vector
+   branches still execute (fake vectors), so coverage is kept, unlike the
+   rejected lexical-only variant.
+6. **No timing assertions in the unit suite.** Any `assert ... < t` /
+   duration check is removed; latency/perf measurement lives only in
+   bench. Feature tests assert behaviour, not speed.
+7. **Nothing in the unit suite may import or load fastembed.** Gate:
+   the suite runs with the model absent from the cache (prove by
+   temporarily pointing SEMANTIC_MEMORY_MODEL at a nonexistent name —
+   with the stub installed, the run must not touch it).
+
+### Considered and rejected
+
+- **`hash()`-based vectors.** Rejected: per-process salt (PYTHONHASHSEED)
+  breaks determinism across the CLI subprocesses vs the main process.
+- **Fake `fastembed` module via PYTHONPATH (variant (b)).** Rejected by
+  owner choice: CLI vector branches would go uncovered and the shadow
+  module is a hack with import-order fragility.
+- **`SEMANTIC_MEMORY_MODEL=<MiniLM>` for the suite.** Rejected: every
+  CLI subprocess still loads a 241 MB model, and the suite would test a
+  non-default model while shipping the Qwen3 default.
+- **Keeping a real-model integration test in the unit suite.** Rejected:
+  that is the 22-minute cost; real-model coverage is bench's job
+  (`bench/test_quality.py` stays untouched, gates and fixtures as is).
+- **Parallelising the suite (pytest-xdist).** Rejected for this phase:
+  with stubbed embeddings the suite is fast; parallelism adds ordering
+  hazards (cwd/global-state tests) for little gain.
+
+### Acceptance criteria
+
+1. `fakevec` determinism: same texts → identical vectors in two separate
+   processes (different PYTHONHASHSEED) and across runs; cosine
+   properties hold (identical 1.0; shared-token overlap positive and
+   ordered by overlap; disjoint ≈ 0 < MIN_VECTOR_SIM). Unit-tested.
+2. Full unit suite green with zero model loads: wall time ≤ 5 min
+   (measured, recorded in the commit); the nonexistent-model proof from
+   decision 7 passes.
+3. `test_cli.py`: `run_cli` sets the env hook; a CLI test exercising a
+   vector branch (e.g. `code` with a prose query) succeeds on fake
+   vectors — no fastembed import in the subprocess (assert via env or
+   stub sentinel).
+4. Coverage parity: every feature branch the current suite exercises is
+   still exercised (search merge, fill test, dedupe thresholds, facts
+   lifecycle, CLI wiring, MCP handlers) — the rewrite converts
+   expectations to stub-controlled values, it does not drop tests; test
+   count per module may change, coverage of the listed branches may not.
+5. `bench/test_quality.py` untouched (real model, gates as they are —
+   the latency-gate question stays open and is not this phase's).
+6. `ruff check` clean; records: CHANGELOG bullet,
+   `memory/semantic-memory.md` decision bullet; README only if the env
+   hook deserves a line (test-support — likely a docstring only).
+
+### Non-goals (deferred)
+
+- Touching bench (quality/latency suite stays real-model).
+- Production embedding performance (that is P10's GPU).
+- Suite parallelisation.
+- Removing the env hook later: it stays as documented test support.
+
+### Implementation order
+
+1. `semantic_memory/fakevec.py` + unit tests for determinism/cosine.
+2. `embed.py`: env hook (small, documented).
+3. `tests/embedstub.py` + convert `test_semantic_memory.py`.
+4. Convert ranking modules; audit the light ones.
+5. `test_cli.py` env hook; remove any timing assertions.
+6. Measure (wall time, record), records (CHANGELOG, memory bullet).
+
+### Gates and verification
+
+- `python -m unittest discover -s tests -p "test_*.py"` green, ≤ 5 min;
+  `ruff check` clean; nonexistent-model proof (decision 7) passes.
+- `pytest bench/test_quality.py` — run once after the phase to confirm
+  the suite rewrite did not change any behaviour bench depends on
+  (bench is not gated by this phase's timing).
+
 ## Deferred register (carried over)
 
 Live proposals, deferred by decision — not outstanding work:

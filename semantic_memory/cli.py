@@ -95,15 +95,19 @@ def main(argv=None):
         facts.rebuild_facts(con)
 
     if cmd == "index":
+        # P9: per-chunk progress on stderr (stdout stays the result channel).
+        def _progress(done, total):
+            print("index: %d/%d files" % (done, total), file=sys.stderr)
+
         try:
             if args.arg:
                 paths = codeindex.index_targets(rt, args.arg)
                 files, symbols, changed = codeindex.index_paths(
-                    con, rt, paths, force=args.force)
+                    con, rt, paths, force=args.force, progress=_progress)
                 removed = []
             else:
                 files, symbols, changed, removed = codeindex.index_root(
-                    con, rt, force=args.force)
+                    con, rt, force=args.force, progress=_progress)
         except ValueError as exc:
             print(str(exc))
             return 1

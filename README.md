@@ -25,7 +25,11 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
   - `codeindex.py` — walk of the root, symbols, calls, references, file summary;
     a file is rebuilt only when its sha256 changes. Changed or deleted files are
     marked stale in search results with an actionable `index_rebuild` hint;
-    `index_rebuild` accepts a file or directory;
+    `index_rebuild` accepts a file or directory. Indexing writes in chunks
+    (`config.EMBED_CHUNK`, 128 texts): each chunk embeds, writes its completed
+    files and commits, so `cli index` reports progress (`N/M files` on stderr)
+    and an interrupted run resumes by hash — committed files are skipped, at
+    most one chunk of work is lost;
   - `search.py` — hybrid: SQLite FTS5 over tokens (including camelCase
     splitting; the fact table stems with porter, the symbol table stays
     exact-token) + embedding vectors (Qwen3-Embedding-0.6B by default),
