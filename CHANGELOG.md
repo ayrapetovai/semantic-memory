@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Plugin bridge: no console window on Windows**: the plugin's one and only
+  `spawn` (index.ts, the per-directory `semantic_memory.bridge` interpreter)
+  passed `{cwd, env}` only; Windows allocates a console window for a spawned
+  console app unless `windowsHide` is set, so every cold bridge spawn (first
+  prompt after the 10-minute idle stop, or a backoff restart) popped a window
+  titled with the venv python path. `windowsHide: true` (CREATE_NO_WINDOW)
+  suppresses it and is a no-op elsewhere; stdio stays piped and the
+  registry/idle/restart logic is untouched.
+
 - **`code_dupes` as the 21st MCP tool (P13)**: the copy-paste detector that
   has lived in `search.find_dupes` and the CLI `dupes` command since `6720698`
   is now an MCP tool. `code_dupes` returns cross-file candidates — symbols

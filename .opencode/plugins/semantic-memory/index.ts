@@ -174,7 +174,10 @@ export default Plugin.define({
       const env = root ? { ...process.env, PYTHONPATH: root } : process.env
       log("bridge python:", python, "for:", dir, "options:", JSON.stringify(options))
       if (instanceDir && instanceDir !== dir) log("plugin instance dir differs:", instanceDir)
-      return spawn(python, ["-m", "semantic_memory.bridge"], { cwd: dir, env })
+      // windowsHide: without it Windows allocates a console window for the
+      // spawned bridge (console app, piped stdio) titled with the python path
+      return spawn(python, ["-m", "semantic_memory.bridge"],
+                    { cwd: dir, env, windowsHide: true })
     }, { log })
 
     /**
