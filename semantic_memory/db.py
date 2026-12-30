@@ -26,6 +26,15 @@ def _regexp(pattern, value):
 # now match their answer ("floor") through FTS; sym_fts stays exact-token.
 SCHEMA_VERSION = "2"
 SCHEMA_VERSION_KEY = "schema_version"
+# The embedding model the vectors in this database were produced by. Vectors
+# are model-specific (dimension and semantics), so a database stamped with
+# another model is reset on connect — the index is disposable, facts rebuild
+# from memory/*.md and code from the worktree. Without the stamp, switching
+# SEMANTIC_MEMORY_MODEL (or the default) would mix two models' vectors in one
+# table and silently corrupt cosine rankings. Two processes pointing at one
+# database with different models would keep resetting each other — do not do
+# that; a shared SEMANTIC_MEMORY_DB must stay on one model.
+MODEL_KEY = "embedding_model"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
@@ -86,6 +95,7 @@ def _reset_schema(con):
         con.execute("DROP TABLE IF EXISTS " + table)
     con.executescript(SCHEMA)
     meta_set(con, SCHEMA_VERSION_KEY, SCHEMA_VERSION)
+    meta_set(con, MODEL_KEY, config.MODEL_NAME)
 
 
 def connect(db_path=None):
@@ -97,7 +107,8 @@ def connect(db_path=None):
     con.create_function("regexp", 2, _regexp)
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA busy_timeout=5000")
-    if _schema_version(con) != SCHEMA_VERSION:
+    if (_schema_version(con) != SCHEMA_VERSION
+            or meta_get(con, MODEL_KEY) != config.MODEL_NAME):
         _reset_schema(con)
     con.commit()
     return con

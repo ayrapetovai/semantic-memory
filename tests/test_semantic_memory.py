@@ -64,6 +64,29 @@ LOTS = "\n\n\n".join(
     for name in ("alpha", "beta", "gamma", "delta", "epsilon",
                  "zeta", "eta", "theta", "iota", "kappa"))
 
+# Ten handlers whose docstrings each share exactly one common Russian word
+# with a prose query — the scattered weak-match shape (n=4 content tokens,
+# coverage floor 2) that must not count toward the fill, so the vector
+# branch runs.
+PROSE = "\n\n\n".join(
+    'def handler_%s(items):\n'
+    '    """Обработчик очереди: %s."""\n'
+    '    return list(items)\n' % (name, word)
+    for name, word in zip(
+        ("one", "two", "three", "four", "five", "six",
+         "seven", "eight", "nine", "ten"),
+        ("защита", "дублирования", "сообщения", "защита", "дублирования",
+         "сообщения", "защита", "дублирования", "сообщения", "защита")))
+
+# Ten guards whose docstrings carry the full query phrase literally: the
+# coverage floor is met by every candidate, so the fast path is kept.
+LITERAL = "\n\n\n".join(
+    'def guard_%s(items):\n'
+    '    """Защита от дублирования сообщений в очереди."""\n'
+    '    return list(items)\n' % name
+    for name in ("one", "two", "three", "four", "five",
+                 "six", "seven", "eight", "nine", "ten"))
+
 
 class SemanticMemoryTest(unittest.TestCase):
     @classmethod
@@ -1382,6 +1405,113 @@ class VectorCostTest(unittest.TestCase):
         self.assertEqual(self.vec_calls, [])
         self.assertIn("widget_alpha", out)
         self.assertNotIn("via=vec", out)
+
+
+class ProseFillTest(unittest.TestCase):
+    """The fill test keys on query coverage, not raw match count.
+
+    Scattered single-word matches (a common word hitting docstrings across
+    the index — the shape a question in another language takes) are weak
+    evidence and must not suppress the vector branch; the coverage rule
+    (>= min(2, n) tokens and >= half of them) is what separates them from
+    real lexical hits.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls._cwd = os.getcwd()
+        cls._memory = config.MEMORY_DIR
+        cls.tmp = tempfile.mkdtemp(prefix="sm-prosefill-")
+        os.chdir(cls.tmp)
+        with open(os.path.join(cls.tmp, "prose.py"), "w", encoding="utf-8") as f:
+            f.write(PROSE)
+        config.MEMORY_DIR = os.path.join(cls.tmp, "memory")
+        os.makedirs(config.MEMORY_DIR, exist_ok=True)
+        cls.con = db.connect(os.path.join(cls.tmp, "index.db"))
+        codeindex.index_root(cls.con, cls.tmp)
+        cls.vec_calls = []
+        cls._real_vec = search._vec
+
+        def counting_vec(*args, **kwargs):
+            cls.vec_calls.append(args)
+            return []  # synthetic: the vector branch contributes nothing
+
+        search._vec = counting_vec
+
+    @classmethod
+    def tearDownClass(cls):
+        search._vec = cls._real_vec
+        config.MEMORY_DIR = cls._memory
+        cls.con.close()
+        os.chdir(cls._cwd)
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        self.vec_calls.clear()
+
+    def test_scattered_doc_matches_do_not_suppress_vectors(self):
+        # n=4 content tokens, floor 2: every docstring carries exactly one
+        # query word, coverage never reaches the floor, so the vectors run.
+        search.search_symbols(self.con, "защита от дублирования сообщений", k=3)
+        self.assertEqual(len(self.vec_calls), 1,
+                         "scattered weak matches must not suppress the vectors")
+
+    def test_identity_evidence_still_suppresses(self):
+        # "handler items" lives in every qual/sig: coverage meets the floor,
+        # 10 >= k, the fast path (no embedding, no scan) is kept.
+        hits = search.search_symbols(self.con, "handler items", k=3)
+        self.assertEqual(self.vec_calls, [])
+        self.assertEqual(len(hits), 3)
+        self.assertTrue(all(h["via"] == "fts" for h in hits))
+
+
+class LiteralFillTest(unittest.TestCase):
+    """A literal phrase match covers the floor and keeps the fast path.
+
+    The counterpart of ProseFillTest: when the query phrase genuinely
+    appears in the candidates' text, the FTS answer is trustworthy and the
+    vector branch stays skipped — the P1.4 cost guarantee for exact queries.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls._cwd = os.getcwd()
+        cls._memory = config.MEMORY_DIR
+        cls.tmp = tempfile.mkdtemp(prefix="sm-litfill-")
+        os.chdir(cls.tmp)
+        with open(os.path.join(cls.tmp, "literal.py"), "w", encoding="utf-8") as f:
+            f.write(LITERAL)
+        config.MEMORY_DIR = os.path.join(cls.tmp, "memory")
+        os.makedirs(config.MEMORY_DIR, exist_ok=True)
+        cls.con = db.connect(os.path.join(cls.tmp, "index.db"))
+        codeindex.index_root(cls.con, cls.tmp)
+        cls.vec_calls = []
+        cls._real_vec = search._vec
+
+        def counting_vec(*args, **kwargs):
+            cls.vec_calls.append(args)
+            return []
+
+        search._vec = counting_vec
+
+    @classmethod
+    def tearDownClass(cls):
+        search._vec = cls._real_vec
+        config.MEMORY_DIR = cls._memory
+        cls.con.close()
+        os.chdir(cls._cwd)
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self):
+        self.vec_calls.clear()
+
+    def test_literal_phrase_keeps_fast_path(self):
+        # Every guard's docstring carries all four query tokens: coverage
+        # clears the floor, 10 >= k=3, no embedding and no scan.
+        hits = search.search_symbols(self.con, "защита от дублирования сообщений", k=3)
+        self.assertEqual(self.vec_calls, [])
+        self.assertEqual(len(hits), 3)
+        self.assertTrue(all(h["via"] == "fts" for h in hits))
 
 
 class VectorScaleTest(unittest.TestCase):

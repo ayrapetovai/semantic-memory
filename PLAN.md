@@ -194,6 +194,544 @@ retrieval logic, no tool-surface change, no plugin change.
 
 ---
 
+## P8 — Markdown section index (planned 2026-12-30 — not implemented)
+
+### Purpose and provenance
+
+Origin: tg-cli development. The decision registry there (`PROPOSALS.md`:
+885 KB, 283 ATX headings, ~10.8k lines) is invisible to the symbol index —
+`.md` is not in `CODE_EXT` (`codeindex._eligible_file`, codeindex.py:26-34),
+and even with the extension registered the 220 KB `MAX_FILE_BYTES` gate
+(config.py:105) skips the file. `text_search` covers it lexically only
+(literal/regex, no ranking, no vectors, no section structure); the `memory/`
+facts layer would duplicate decisions as bullets with a parallel maintenance
+cost. P8 brings markdown documents into the symbol index as **sections**:
+one heading = one symbol, so `code_search`/`file_outline`/`project_map`
+cover decisions and docs with the same hybrid machinery (FTS + vectors,
+dedupe, scoping, staleness) as code.
+
+Scale fact for the design: PROPOSALS.md at a 2 MB markdown cap yields ~283
+section symbols — embed_text is ≤900 chars each, so the first index pays a
+bounded one-off embedding pass (~283 Qwen3 calls); sha256 incremental
+rebuilds re-embed only changed files.
+
+### Design decisions (locked)
+
+1. **Headings → symbols, ATX only, fence-aware.** `#{1,6} ` lines outside
+   fenced code blocks (``` / ~~~ fence state tracked line by line) become
+   symbols; a heading inside a fence is content. Setext headings (`===` /
+   `---` underlines) and YAML frontmatter are out (decision: rare in these
+   repos, and `---` is ambiguous between setext, frontmatter and thematic
+   break). Kind = `"section"`.
+2. **Symbol shape.** `name`/`qual` = heading text with markdown decoration
+   stripped (backticks, emphasis, link text kept); `start`/`end` = heading
+   line to the line before the next heading of the same or higher level
+   (EOF when none); `sig` = the heading line verbatim; `doc` = ""; `body` =
+   section content capped at `MAX_BODY_CHARS` (extent itself is the true
+   heading range — body truncation mirrors the python parser, codeparse.py
+   `make`). No dotted qual path: dotted quals feed `_FACT_QUAL_RE` decision
+   links and the `Class.method` convention (search.py:72); a markdown
+   heading is not a code qual. Dedupe note: two same-text headings in
+   different files collapse like same-named functions — acceptable, the
+   `file` column keeps hits distinct.
+3. **Language registration and dispatch.** `CODE_EXT` gains `".md":
+   "markdown"`; `codeparse.parse` dispatches `lang == "markdown"` to a new
+   `_parse_markdown(fp)` (in codeparse.py, beside `_parse_python` /
+   `_parse_generic` — pure line-based, no tree-sitter). `calls`/`refs` stay
+   empty: markdown has no call graph, so `callers`/`callees`/`references`
+   are untouched by construction.
+4. **Per-language size cap.** `MAX_FILE_BYTES` (220 KB) stays the code cap;
+   markdown gets `MD_MAX_FILE_BYTES = 2_000_000` (env
+   `SEMANTIC_MEMORY_MD_MAX_FILE_BYTES`), consulted by `_eligible_file` via
+   the extension. Rationale: a decision registry is legitimately large
+   prose; >220 KB *code* is generated/minified junk and stays capped. The
+   walk gate (codeindex.py:32) becomes limit-by-extension, not one constant.
+5. **`memory/` stays in `SKIP_DIRS`.** The facts layer owns `memory/*.md`
+   (bullets, supersession/archive lifecycle, rebuild on connect); indexing
+   the same files as sections would create two search surfaces for one
+   text. The markdown cap does not reopen this gate.
+6. **Search semantics.** `sym_fts` stays exact-token `unicode61` (no
+   stemming — a P7 trade-off that must not flip for markdown): exact tokens
+   match ("п192", "REPL", identifiers quoted in prose). Meaning rides the
+   vector branch (Qwen3 is multilingual: a Russian question against Russian
+   sections). The coverage fill-test rule (shipped this cycle) is the
+   prerequisite that makes this work: prose md queries produce scattered
+   single-token matches that no longer suppress the vectors.
+7. **Tool surface unchanged** (standing non-goal: 20 tools).
+   `code_search`, `file_outline`, `project_map`, `review_brief` inherit md
+   sections automatically. Test-path penalty applies to md under
+   `TEST_PATH_GLOBS` (bench/*.md sinks by default); no new penalty for
+   docs — narrowing with `path`/`glob` is the documented precedent
+   (README "Why not just grep": test/benchmark crowding).
+8. **Freshness.** sha256 per file like every indexed file: an md edit
+   re-indexes and re-embeds only that file; `index_rebuild(path=...)` and
+   the stale markers work unchanged. `index_stats`/`cli stats` grow a
+   `markdown` language line and section counts inside vector coverage.
+
+### Considered and rejected
+
+- **`SEMANTIC_MEMORY_INDEX_EXT=.md=markdown` env hack alone.** Rejected:
+  the generic parser finds no `DEF_PATTERNS` for the language and falls to
+  `_refs_only` (codeparse.py:381-385) — zero symbols; and the 220 KB gate
+  still skips the registry file. Even with patterns, brace-extent
+  heuristics do not model heading hierarchy.
+- **Chunking oversized files into virtual files.** Rejected: file hashes,
+  summaries and staleness are per real file; a per-language cap reaches the
+  same result with no architecture change.
+- **Dotted heading-path quals** (`Design decisions.1`). Rejected: dotted
+  quals are decision-link and Class.method real estate (decision 2);
+  heading text keeps tokens and links honest.
+- **Porter stemming for `sym_fts`** to cover Russian morphology. Rejected:
+  a schema-wide tokenizer change re-ranks code search (the exact P7
+  trade-off); vectors carry meaning for prose.
+- **Feeding md sections into the fact table.** Rejected: facts are
+  human-written decision bullets with supersession/archive; md sections
+  are document content with per-file freshness. Two surfaces, no mixing.
+- **`.rst`/`.txt`/`.adoc` in the same phase.** Rejected for scope: the
+  mechanism (CODE_EXT entry + dispatch + cap) generalizes, but each
+  language wants its own structure rules; markdown is the real need.
+
+### Acceptance criteria
+
+1. `_parse_markdown`: every ATX heading level becomes a section symbol with
+   the heading-to-next-same-or-higher-heading extent; fenced headings are
+   content; decoration is stripped from name/qual; body caps at
+   MAX_BODY_CHARS; calls/refs empty. Unit tests cover nesting, fences
+   (``` and ~~~), EOF extent, empty sections, CRLF.
+2. `.md` files pass `_eligible_file` up to `MD_MAX_FILE_BYTES` (fixture
+   >220 KB proves the cap; env override proven); code extensions keep
+   220 KB.
+3. `memory/` remains skipped; `SKIP_DIRS` unchanged.
+4. Search: exact heading/body tokens hit sections (`via=fts`); a prose
+   query whose tokens scatter across sections reaches the vector branch
+   (stubbed `_vec`, ProseFillTest pattern); `file_outline`/`project_map`
+   list sections; `callers`/`callees` unaffected.
+5. All new tests fail before the change and pass after; `ruff check` clean;
+   the existing unit suite and bench gates stay green unchanged (bench
+   fixtures contain no md — gates are not touched).
+6. Records: README index-coverage section (md indexed, exact-token FTS +
+   vector meaning, cap), CHANGELOG bullet, `memory/semantic-memory.md`
+   decision bullet.
+
+### Non-goals (deferred)
+
+- Setext headings, frontmatter, reference links, table structure.
+- Russian morphology in `sym_fts` (stemming is a schema-wide phase).
+- Section-level drift alerts (path-level P5 covers md files as paths).
+- `.rst`/`.txt`/`.adoc` — the cap+dispatch mechanism generalizes; each
+  language is its own phase on a real need.
+- Heading-anchor links (`#slug`) resolution between documents.
+
+### Implementation order
+
+1. `codeparse.py`: `_parse_markdown` + dispatch + `CODE_EXT` entry
+   (tests first: `tests/test_markdown_index.py`, parser section).
+2. `config.py`: `MD_MAX_FILE_BYTES` (+env); `codeindex._eligible_file`
+   limit by extension (index tests).
+3. Search-level tests (stubbed `_vec`, coverage interplay).
+4. Records: README, CHANGELOG, memory bullet; PLAN.md status line.
+
+### Gates and verification
+
+- `python -m unittest discover -s tests -p "test_*.py"` — green including
+  the new file; `ruff check .` clean; `python -m pytest
+  bench/test_quality.py` unchanged.
+- Manual E2E on tg-cli: `cli index --root D:\Code\probe\tg-cli` → stats
+  show the markdown language and ~283 sections; exact query "п192" hits
+  the registry section; a Russian prose query reaches vectors and ranks a
+  relevant section in top-k; `callers` on a code symbol unchanged.
+
+## P9 — Streaming index writes: chunked embedding + per-chunk commit (planned 2026-12-30 — not implemented)
+
+### Purpose and provenance
+
+Origin: the Qwen3-Embedding-0.6B switch (this cycle). A first full index of
+tg-cli (2980 symbols, CPU) ran ~1.5 h with zero observable progress:
+`index_paths` embeds **all** changed files in one `embed.embed` call
+(codeindex.py:243-245) and writes with a single `con.commit()` at the end
+(codeindex.py:307), so the WAL stays empty until the very last minute and an
+interrupted run loses everything — no partial state is ever durable. The
+owner asked for writes to reach the database during indexing; observability
+and resumability fall out of the same change.
+
+### Design decisions (locked)
+
+1. **Chunk the embed+write loop, keep the parse loop as is.** Parsing stays
+   a single pass (it is fast, pure CPU); the expensive part — embedding —
+   moves from one whole-index batch to chunks of ~128 texts
+   (`EMBED_CHUNK = 128`): per chunk, `embed.embed(chunk)` → INSERT the
+   chunk's sym/sym_fts/sym_vec rows → `con.commit()`. Per-file chunking is
+   too small (tg-cli averages ~17 symbols/file — fastembed batching pays
+   off at larger batches); 128 keeps per-chunk overhead low while bounding
+   the lost work on interrupt to one chunk.
+2. **Vector-position contract moves to chunk scope.** Today a short batch
+   drops the whole run's vectors (codeindex.py:246-249). Per chunk, a length
+   mismatch drops only that chunk's vectors (symbols still get rows,
+   `symbols_without_vectors` + the index_root re-embed pass, codeindex.py:
+   378-381, recover them later — the existing machinery already covers
+   this).
+3. **Parser-generation stamp and vecgen bump commit only on full
+   completion.** `mark_gen`/`_mark_parser_gen` and `db.bump_vecgen` stay
+   after the last chunk's commit but inside the same transaction boundary
+   rule: if the run is interrupted, a resumed run must not see an advanced
+   parser_gen for files it never parsed. Unindexed files have no `file`
+   row, so the hash check (codeindex.py:225-233) re-parses them regardless
+   of the stamp — the stamp only guards already-committed files, which is
+   exactly the invariant to preserve.
+4. **Interrupted runs become resumable — the real payoff.** Committed
+   chunks leave `file` rows with their hashes; the next `index`/
+   `index_rebuild` skips them via the existing unchanged-file path. A
+   killed 1.5 h run loses at most one chunk instead of everything. This
+   needs no new state: it is a property of per-chunk commits.
+5. **Progress line to stderr**, one per chunk: `indexed %d/%d files` (or
+   symbols), emitted only when stderr is not the CLI's JSON channel — the
+   `cli index` command gains a human progress line; the MCP server path
+   stays silent (tool results are JSON). Cheap and honest: chunk counts
+   are known before the loop from the parsed list.
+6. **Partial index is an accepted state.** A query during a running index
+   sees whatever chunks are committed — allowed: the index is disposable
+   (README), `index_stats` reports real counts, and `symbols_without_
+   vectors`/staleness markers already describe partial coverage. Documented
+   in the README indexing section, no locking added.
+
+### Considered and rejected
+
+- **Commit per file (no chunking).** Gives WAL growth but keeps one giant
+  `embed.embed` call — progress still invisible for the whole embedding
+  phase, which is where the time goes. Rejected: does not fix the stated
+  problem.
+- **Background-embedding with a queue.** Rejected: concurrency inside a
+  single-process CLI buys nothing on one CPU-bound model and adds ordering
+  complexity (vectors attach by position).
+- **A progress callback/observer API for embedders.** Rejected: no consumer
+  needs it beyond the CLI line; a print in the loop is the whole feature.
+- **WAL checkpointing per chunk to keep the main .db growing visibly.**
+  Rejected: `db-wal` growth is already the observable signal; CHECKPOINT
+  mid-run would fight SQLite's own checkpointing.
+
+### Acceptance criteria
+
+1. `index_paths` on a corpus with >128 embeddable symbols issues multiple
+   `embed.embed` calls and multiple commits; a stubbed `embed.embed` that
+   counts calls and raises after N chunks proves (a) chunking, (b) chunks
+   before the failure are committed (file rows visible after the exception
+   is caught), (c) parser_gen is not advanced.
+2. Resume test: index a corpus, kill mid-run via the stub, re-run —
+   committed files are skipped (hash hit), remaining files indexed, final
+   counts equal a clean full run.
+3. Short-chunk vector drop is chunk-local: one bad chunk yields rows
+   without vectors while other chunks keep theirs; the index_root
+   re-embed pass (existing) recovers them.
+4. `cli index` prints the progress line to stderr; MCP server output stays
+   pure JSON (existing smoke covers).
+5. Embedding wall-time regression on the bench corpus ≤ +20% vs the
+   single-batch path (chunk overhead bound; measure, record in the
+   implementation commit).
+6. Records: README indexing section (partial state + progress line),
+   CHANGELOG bullet, `memory/semantic-memory.md` decision bullet.
+
+### Non-goals (deferred)
+
+- Index locking / read-during-write isolation (accepted partial state).
+- Parallel embedding across processes/threads (one model, one CPU budget).
+- Progress percentages during parsing (parsing is not the slow phase).
+
+### Implementation order
+
+1. Tests first: `tests/test_index_streaming.py` (chunk calls, partial
+   commit, resume, chunk-local vector drop) against stubbed `embed.embed`.
+2. `codeindex.py`: chunk loop in `index_paths` (+ the index_root re-embed
+   pass inherits it automatically); progress line behind a `progress`
+   callable parameter (None = silent) so tests stay quiet.
+3. `cli.py`: wire the progress callable to stderr.
+4. Bench timing note; records (README, CHANGELOG, memory bullet).
+
+### Gates and verification
+
+- `python -m unittest discover -s tests -p "test_*.py"` green including
+  the new file; `ruff check` clean; `pytest bench/test_quality.py` gates
+  unchanged (bench indexes small fixtures — chunking must not perturb
+  results: same vectors, same ranking).
+- Manual E2E: re-index tg-cli; WAL grows during the run; `Ctrl+C` mid-run
+  then re-run resumes (committed files skipped, wall time on the second
+  run proportional to the remainder only).
+
+## P10 — GPU auto-detect for embeddings (planned 2026-12-30 — not implemented)
+
+### Purpose and provenance
+
+Origin: the Qwen3-Embedding-0.6B switch (this cycle) made CPU embedding
+expensive enough to matter — a first full index of tg-cli (2980 symbols)
+ran ~1.5 h, and warm query latency (~0.68 s) exceeds the bench p95 gate
+(0.20 s) on CPU alone. The owner's machine has a discrete GPU (RTX 5070
+Ti, 16 GB VRAM, driver 621.47 ≥ 580); the standing question: indexing and
+embedding should run on the GPU when one is present, CPU otherwise.
+Good news from the dependency audit: fastembed 0.10 already does the
+detection — `TextEmbedding.__init__` defaults to `cuda=Device.AUTO` and
+`common/onnx_model.py:290` selects `CUDAExecutionProvider` whenever
+`"CUDAExecutionProvider" in ort.get_available_providers()`;
+`preload_pip_cuda_libraries()` (onnx_model.py:53) loads CUDA/cuDNN from
+pip `nvidia-*` wheels with no system install; a failed CUDA session falls
+back to CPU with a warning (`cuda_fallback_message`). So this phase is
+about packaging, an explicit override, and observability — not about
+teaching fastembed to see the GPU.
+
+### Design decisions (locked)
+
+1. **Auto is the default; no new detection code.** `embed.model()` keeps
+   constructing `TextEmbedding(model_name=config.MODEL_NAME)` with fastembed's
+   `cuda=Device.AUTO` default: GPU present → CUDA EP, absent → CPU EP, no
+   branching in our code. A GPU-less machine sees zero behaviour change —
+   the acceptance bar for this phase.
+2. **Explicit override env `SEMANTIC_MEMORY_EMBED_DEVICE`** (`auto` |
+   `cpu` | `cuda`, default `auto`). `auto` → pass nothing (fastembed
+   default); `cpu` → `providers=["CPUExecutionProvider"]`; `cuda` →
+   `cuda=True` (raises if the EP is unavailable — an explicit request must
+   not silently degrade). `cuda` and `providers` are mutually exclusive in
+   fastembed (onnx_model.py:279-286); the mapping respects that.
+3. **Packaging is a documented manual step, not a pyproject extra.**
+   `onnxruntime-gpu` and `onnxruntime` install the same `onnxruntime`
+   module and fastembed declares the CPU package — an extra cannot
+   resolve the conflict cleanly. README documents:
+   `pip uninstall onnxruntime` → `pip install "onnxruntime-gpu[cuda,cudnn]"`
+   (CUDA 13 build; ORT ≥1.27 ships it, driver 580+ required). The venv
+   install order matters and lives in docs, not automation.
+4. **Factual provider reporting.** New `embed.provider()` reads
+   `_model.model.get_providers()[0]` after first use; `index_stats` and
+   `cli stats` grow an `embed_provider` field (`cuda` / `cpu` /
+   `unavailable`). The question "did this index run on the GPU?" gets an
+   answer without reading CPU counters. `embed.provider()` never loads the
+   model (None before first use).
+5. **Mixed-device vector tolerance is a documented property, not a bug.**
+   GPU-fp32 and CPU-fp32 embeddings differ in op order: same model, same
+   space, cosine ≥ 0.99 for identical text (measured, recorded as a gate
+   below). The model stamp (`meta.embedding_model`) does not change with
+   the device — no index reset on device switch, and vectors computed on
+   either device coexist in one table legitimately.
+6. **The `threads` parameter stays CPU-only.** On the CUDA path fastembed's
+   `threads` controls CPU EP threads for fallback ops; leave the current
+   default (do not zero it) — a silent zero would cripple the fallback.
+
+### Considered and rejected
+
+- **Own GPU probing (nvidia-smi / pynvml / torch.cuda) in embed.py.**
+  Rejected: fastembed's AUTO already keys on `ort.get_available_providers()`,
+  which is the exact capability that decides; a second detector can only
+  disagree with the one that matters.
+- **A `cuda = ["onnxruntime-gpu[cuda,cudnn]"]` pyproject extra.**
+  Rejected: installing it alongside the CPU package that fastembed pulls in
+  corrupts the `onnxruntime` module (same files, two distributions); the
+  manual uninstall/install step in README is honest about the conflict.
+- **Hard-fail when `SEMANTIC_MEMORY_EMBED_DEVICE=cuda` but the EP is
+  missing.** Kept as a raise (decision 2): the opposite (silent CPU
+  fallback on an explicit request) recreates the 1.5 h mystery this phase
+  documents against. `auto` keeps fastembed's soft fallback + warning.
+- **Device in the model stamp / separate index per device.** Rejected:
+  vectors are device-independent up to fp rounding (decision 5); splitting
+  indexes would double disk and rebuild cost for noise.
+- **FP16 model on GPU.** Rejected for this phase: changes vector values
+  enough to matter for the dedupe thresholds (DEDUPE_SIM 0.92); a later
+  phase can weigh speed against the threshold calibration.
+
+### Acceptance criteria
+
+1. `SEMANTIC_MEMORY_EMBED_DEVICE=cpu` passes
+   `providers=["CPUExecutionProvider"]` to TextEmbedding; `=cuda` passes
+   `cuda=True`; `auto`/unset passes neither (stubbed TextEmbedding in unit
+   tests asserts the kwargs).
+2. `=cuda` on a machine without the CUDA EP raises with a message naming
+   the env var and the install command (no silent degradation).
+3. `index_stats`/`cli stats` report `embed_provider`; before first embed
+   it is null/absent, after an embed it names the actual provider
+   (stubbed model returning a fixed provider list).
+4. Cosine gate (manual, recorded in the implementation commit): same text
+   embedded on CPU and CUDA gives cos ≥ 0.99; wall-time of the tg-cli
+   re-index and of a warm query before/after, both numbers in the commit
+   message or bench/usefulness.md.
+5. No behaviour change on a CPU-only machine: existing suite green
+   unchanged (the stubs never see a device kwarg under `auto`).
+6. Records: README (GPU section: manual install step, auto-detect, env
+   override, provider in stats), CHANGELOG bullet,
+   `memory/semantic-memory.md` decision bullet.
+
+### Non-goals (deferred)
+
+- FP16/INT8 GPU inference and its threshold recalibration.
+- Multi-GPU (`device_ids`) — single-GPU machines are the target; the env
+  covers the single-device case only.
+- Automatic onnxruntime-gpu installation (decision 3 — manual step).
+- Latency-gate rebalance: if the GPU lands, the p95 gate may pass without
+  touching `-Q` quantization or the threshold — measure first, decide
+  after (owner decision, this cycle's open question).
+
+### Implementation order
+
+1. Tests first: `tests/test_embed_device.py` (kwargs mapping, explicit-cuda
+   raise, provider field in stats).
+2. `embed.py`: env parsing + provider plumbing + `embed.provider()`.
+3. `codeindex`/`cli`/`mcp_server` stats surfaces: `embed_provider`.
+4. Manual E2E on the GPU box: install onnxruntime-gpu per README, re-index
+   tg-cli (wall time), warm-query latency, cos cpu/gpu gate, fallback
+   check (`SEMANTIC_MEMORY_EMBED_DEVICE=cuda` with onnxruntime CPU-only
+   must raise).
+5. Records (README, CHANGELOG, memory bullet); latency-gate question
+   resolved with the measured numbers.
+
+### Gates and verification
+
+- `python -m unittest discover -s tests -p "test_*.py"` green including
+  the new file; `ruff check` clean; `pytest bench/test_quality.py` —
+  latency numbers recorded, gate decision escalated to the owner with
+  measurements (not silently relaxed).
+- Manual E2E above; the CPU-only path is proven by the unchanged suite.
+
+## P11 — Index observability & async rebuild (planned 2026-12-30 — not implemented)
+
+### Purpose and provenance
+
+Origin: the same Qwen3 cycle that produced P9/P10. With a ~1.5 h CPU index
+and a synchronous `index_rebuild` (mcp_server.py:1183 blocks the MCP call
+for the whole run), an agent on the owner's machine — possibly the same
+computer as the index run — has no way to see progress, cannot search
+without risking a multi-hour tool call, and two writers (MCP server +
+CLI) can collide on the write lock (`busy_timeout=5000`, db.py:109).
+The owner's questions: how is progress observed, is a new MCP status
+tool needed, should searches hard-error "index stale", and the
+same-machine case must work. Answers locked below: observe through the
+existing surfaces (no new tool — standing non-goal "tool count stays
+20"), annotate searches softly (never error), make rebuild async with a
+single-runner guard. P9 supplies the substrate: chunked commits make
+per-chunk progress durable and cross-process readable (WAL), and its
+resume property is what makes an interrupted async run recoverable.
+Depends on P9 (chunks + progress base) and P10 (`embed_provider` field).
+
+### Design decisions (locked)
+
+1. **Progress lives in the database: `meta.index_progress`.** The P9
+   chunk loop writes `{done_files, total_files, started_at, mode, pid}`
+   after each chunk commit and deletes the key on completion. WAL makes
+   it readable from any process (MCP server, CLI, ad-hoc script) while a
+   run is in flight; the key is the single source of truth, not a
+   log. A dead `pid` means the run died: the key is stale, not live.
+2. **No new MCP tool — `index_stats` grows three fields**: `indexing`
+   (the progress dict while a run is in flight, null when idle),
+   `embed_provider` (P10: `cuda`/`cpu`/null before first embed), and
+   `indexing_elapsed_s` (now − started_at). The 20-tool ceiling stays
+   (Deferred register); a dedicated `index_status` would duplicate
+   `index_stats` almost entirely. CLI gains the same fields in
+   `cli stats`.
+3. **Searches annotate staleness, they never error.** When
+   `staleFiles + missingFiles` crosses a threshold (default: > 0 for
+   `code_search`/`recall`, mirroring the existing embedded hint style),
+   responses carry a compact note — `index: N stale files — consider
+   index_rebuild(path=...)` — reusing the wording already embedded at
+   mcp_server.py:385 and :506. The model sees the staleness and decides;
+   a hard error would block every search during the index window and
+   turn maintenance into a retry storm. The index is disposable and
+   partial by design (P9 decision 6): stale results beat no results.
+4. **`index_rebuild` becomes async with a single-runner guard.** It
+   spawns a background thread running the existing `index_paths` path,
+   returns immediately (`{"started": true, "files": N, "symbols": M}`),
+   and refuses a second concurrent run: if `meta.index_progress` exists
+   with a live pid, the call returns `{"indexing": <progress>,
+   "message": "already indexing"}` instead of starting a duplicate.
+   A stale key (dead pid) is cleared and treated as an interrupted run —
+   P9 resume semantics apply (committed files skipped by hash).
+5. **Same-machine coordination is the guard plus short locks.** Two
+   writers (MCP server thread + a CLI run on one machine) serialize
+   through SQLite; P9's per-chunk commits keep each write-lock hold to
+   one chunk, so `facts_add` and friends no longer wait behind a
+   whole-index transaction. The guard in decision 4 prevents the worse
+   case — two full runs doubling work and thrashing the lock.
+6. **Thread lifecycle inside the server process.** One daemon thread,
+   started lazily by `index_rebuild`; exceptions in the thread clear
+   `index_progress` and record `meta.index_error` (message + time),
+   surfaced by `index_stats` — a failed background run must not leave a
+   zombie progress key or a silent failure. Process-exit mid-run relies
+   on the pid check (decision 1), not on thread cleanup.
+
+### Considered and rejected
+
+- **A dedicated `index_status` MCP tool.** Rejected: duplicates
+  `index_stats`, breaks the 20-tool non-goal for three fields' worth of
+  delta.
+- **Hard "index stale" error from search tools.** Rejected (decision 3):
+  blocks useful work during the index window; the soft note carries the
+  same information and leaves the decision to the model.
+- **Synchronous `index_rebuild` with a longer client timeout.**
+  Rejected: hours-long tool calls are hostile to any MCP client; async
+  + progress is the honest shape for a background job.
+- **Advisory file lock / dedicated lock table for the runner guard.**
+  Rejected: `meta.index_progress` with pid liveness is the same
+  information in a place every surface already reads; a second
+  mechanism can disagree with it.
+- **Lowering the indexing thread's CPU priority / throttling.**
+  Deferred: GPU (P10) removes most CPU contention; measure first —
+  thread priority is platform-specific folklore and a later phase if
+  real contention shows.
+- **Search-tool auto-trigger of rebuild on staleness.** Rejected:
+  silent maintenance during a read is surprising and unbounded; the
+  note + explicit `index_rebuild` keeps agency with the caller.
+
+### Acceptance criteria
+
+1. Progress key: with a stubbed `embed.embed`, indexing a corpus of >1
+   chunk shows `meta.index_progress` mid-run (counts advance) and the
+   key is gone after completion (stub raises mid-run: key persists with
+   the dead-run pid, `index_error` path covered by decision 6).
+2. `index_stats` renders `indexing` while a run is in flight (stubbed
+   thread + second connection reading the key), `embed_provider` after
+   an embed, and both are null/absent when idle. Tool list stays 20
+   (existing surface test extended).
+3. Staleness note: corpus with stale files → `code_search`/`recall`
+   responses carry the note and still return results; clean corpus → no
+   note; no search path raises on staleness.
+4. Async guard: `index_rebuild` returns `started` immediately; a second
+   call while the stub thread runs returns `already indexing` with
+   progress; after completion the key clears; a killed run (dead pid in
+   key) is cleared and the next call resumes via P9 hash-skip — final
+   counts equal a clean run.
+5. Two-writer smoke: a chunked index run in one connection plus
+   `facts_add` writes in another never surfaces "database is locked"
+   under the default `busy_timeout` (chunk-lock bound; if the bench
+   corpus is too small to prove it, the gate is documented manual).
+6. Records: README (observability: progress key, stats fields, async
+   rebuild, soft notes), CHANGELOG bullet, `memory/semantic-memory.md`
+   decision bullet.
+
+### Non-goals (deferred)
+
+- Thread priority / CPU throttling of the index worker (measure first).
+- Progress during parsing (parsing is not the slow phase; P9 scope).
+- Cancellation API ("stop indexing") — a killed process plus pid-stale
+  detection covers the realistic cases; a cooperative-cancel button is
+  its own phase if ever needed.
+- Multi-root / multi-index parallelism — one root per process, one run
+  at a time (the guard assumes it).
+
+### Implementation order
+
+1. After P9 lands (this phase builds on chunk commits and resume).
+2. `codeindex`: progress-key write/delete inside the chunk loop +
+   `index_error` handling; tests with stubbed embed.
+3. `mcp_server`: async `index_rebuild` + guard; `index_stats` fields;
+   staleness notes in `code_search`/`recall` text builders.
+4. `cli`: `stats` fields; `cli index` keeps synchronous (human runs it
+   in a terminal; the progress line from P9 is the observability).
+5. Records (README, CHANGELOG, memory bullet).
+
+### Gates and verification
+
+- `python -m unittest discover -s tests -p "test_*.py"` green including
+  new tests; `ruff check` clean; `pytest bench/test_quality.py`
+  unchanged (small fixtures: async rebuild of tiny corpora completes
+  within the stub, no gate perturbation).
+- Manual E2E on tg-cli: start `index_rebuild` (async), poll
+  `index_stats` from a second process — progress advances; searches
+  during the run return results with the staleness note where due; kill
+  mid-run, re-call — resume, final counts equal the clean run;
+  `facts_add` during the run succeeds (no lock errors).
+
 ## Deferred register (carried over)
 
 Live proposals, deferred by decision — not outstanding work:

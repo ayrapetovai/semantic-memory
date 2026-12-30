@@ -39,9 +39,14 @@ def db_path(root):
 
 
 MODEL_CACHE = os.environ.get("SEMANTIC_MEMORY_MODEL_CACHE") or os.path.join(ROOT, ".models")
+# Default embedding model: multilingual, 1024-dim (Qwen3-Embedding-0.6B via
+# fastembed). Vector semantics and dimension belong to the model: switching it
+# (default or env) changes what cosine means, so db.connect() stamps the model
+# name in meta and resets the disposable index on mismatch — vectors of two
+# models can never share a table.
 MODEL_NAME = os.environ.get(
     "SEMANTIC_MEMORY_MODEL",
-    "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+    "Qwen/Qwen3-Embedding-0.6B",
 )
 
 DEFAULT_TOPIC = "flow"

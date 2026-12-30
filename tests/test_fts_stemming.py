@@ -160,6 +160,45 @@ class SchemaMigrationTest(unittest.TestCase):
             config.MEMORY_DIR = old_memory
             config.DB = old_db
 
+    def test_model_mismatch_resets_and_stamps(self):
+        # Vector semantics and dimension belong to the embedding model: a
+        # database stamped with another model — or stamped before the stamp
+        # existed (a MiniLM-era index upgrading to the Qwen3 default) — is
+        # reset on connect; a matching stamp keeps the data.
+        tmp = tempfile.mkdtemp()
+        db_path = os.path.join(tmp, "index.db")
+
+        con = sqlite3.connect(db_path)
+        con.executescript(db.SCHEMA)
+        db.meta_set(con, db.SCHEMA_VERSION_KEY, db.SCHEMA_VERSION)
+        con.execute(
+            "INSERT INTO sym (id, file, name, qual, kind, start, end)"
+            " VALUES (1, 'old.py', 'legacy', 'legacy', 'function', 1, 2)")
+        con.commit()
+        con.close()
+
+        # No model stamp yet → the version matches but the model does not:
+        # reset discards the foreign rows and stamps the current model.
+        con = db.connect(db_path)
+        self.assertEqual(db.meta_get(con, db.MODEL_KEY), config.MODEL_NAME)
+        legacy = con.execute(
+            "SELECT COUNT(*) FROM sym WHERE id = 1").fetchone()[0]
+        self.assertEqual(legacy, 0)
+        con.close()
+
+        # A second connect on the same model: the stamp matches, data stays.
+        con = db.connect(db_path)
+        con.execute(
+            "INSERT INTO sym (id, file, name, qual, kind, start, end)"
+            " VALUES (2, 'new.py', 'keeper', 'keeper', 'function', 1, 2)")
+        con.commit()
+        con.close()
+        con = db.connect(db_path)
+        keeper = con.execute(
+            "SELECT COUNT(*) FROM sym WHERE id = 2").fetchone()[0]
+        self.assertEqual(keeper, 1)
+        con.close()
+
 
 if __name__ == "__main__":
     unittest.main()

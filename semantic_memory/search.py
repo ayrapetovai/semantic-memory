@@ -728,7 +728,14 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
     The vector branch is adaptive (P1.4): when exact tokens already fill `k`
     distinct symbol names the query is not embedded and the matrix is not
     scanned, so an exact query costs the same on a large index as on a small
-    one; paraphrases (weak FTS) still get the full hybrid treatment.
+    one; paraphrases (weak FTS) still get the full hybrid treatment. A
+    candidate counts toward the fill only when its indexed text really
+    carries the query: at least `min(2, n)` of its content tokens and at
+    least half of them (n = the query's content-token count). Scattered
+    single-word matches — a common word hitting docstrings across the whole
+    index, the shape a question in another language takes — are weak
+    evidence and no longer suppress the meaning branch; a literal phrase or
+    identifier match covers the floor and keeps the fast path.
     `fast=True` restricts the search to bm25 exact-token ranking with no model
     inference at all.
     """
@@ -769,6 +776,7 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
         vec_clauses.append("id IN (SELECT sym.id FROM sym WHERE %s)" % frag)
         vec_args.extend(sub)
     vec_where = " AND ".join(vec_clauses) if vec_clauses else None
+    query_words = set(query_tokens(query))
     if use_embed or fast:
         fts = _fts(con, "sym_fts", query, want, where, args)
         # Vectors answer meaning questions. When exact tokens already fill the
@@ -776,14 +784,32 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
         # embedding and the whole-matrix scan; the cost of an exact query stops
         # depending on the size of the index. FTS returns candidates, not
         # answers: dedupe collapses hits sharing a name, so the fill test is
-        # the count of distinct symbol names among the candidates.
+        # the count of distinct symbol names among the candidates — and a
+        # candidate counts only when its indexed text really carries the
+        # query (coverage rule below). Scattered single-word matches are the
+        # weak lexical case the vector branch exists for: a question in
+        # another language shares common words with docstrings across the
+        # whole index, and that wall of prose must not suppress the meaning
+        # branch. A literal phrase or identifier match covers the floor and
+        # keeps the fast path.
         if fast:
             vec_scored = []
         else:
             marks = ",".join("?" * len(fts))
             rows = con.execute(
-                "SELECT qual FROM sym WHERE id IN (%s)" % marks, fts).fetchall()
-            names = {qual.rsplit(".", 1)[-1] for (qual,) in rows}
+                "SELECT qual, sig, body, doc FROM sym WHERE id IN (%s)" % marks,
+                fts).fetchall()
+            # Coverage rule: the candidate's indexed text (the same fields
+            # fts_text concatenates) must cover >= min(2, n) query content
+            # tokens and at least half of them.
+            n_words = len(query_words)
+            floor = min(2, n_words)
+            names = set()
+            for qual, sig, body, doc in rows:
+                covered = len(query_words & set(query_tokens(
+                    "%s %s %s %s" % (qual, sig or "", body or "", doc or ""))))
+                if covered >= floor and covered * 2 >= n_words:
+                    names.add(qual.rsplit(".", 1)[-1])
             vec_scored = ([] if len(names) >= k else
                           _vec(con, "sym_vec", query, want, vec_where, vec_args,
                                min_sim, return_scores=True))
@@ -795,7 +821,6 @@ def search_symbols(con, query, k=8, lang=None, path_filter=None, use_embed=True,
         ranks = [fts]
     fts_ids, vec_ids = set(fts), set(vec)
     sims = {rid: s for s, rid in vec_scored}
-    query_words = set(query_tokens(query))
     # Fewer exact-token hits than the caller asked for: the vector branch is the
     # only thing that can fill the answer, so min_sim is the bar instead of the
     # stricter MIN_VECTOR_STRONG_SIM.

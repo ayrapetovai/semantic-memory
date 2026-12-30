@@ -73,6 +73,40 @@ class FactsLifecycleTest(unittest.TestCase):
         self.assertFalse(any(f["kind"] == "duplicate"
                              for f in facts.lint(self.con)["findings"]))
 
+    def test_apply_removes_exact_only_not_near_duplicates(self):
+        # Regression (aliasing bug): exact[topic] held the live dup_nums set,
+        # so the near-duplicate loop's additions leaked into what apply=True
+        # deletes — near-dups were removed despite the documented contract
+        # ("apply removes exact duplicates only"). The Qwen3 default exposed
+        # it: cos("Same decision.", "Different decision.") >= DEDUPE_SIM,
+        # while MiniLM scored below. Stubbed vectors make the near-dup fire
+        # deterministically on any embedding model or none.
+        with open(self.path, "w", encoding="utf-8") as f:
+            f.write("# lifecycle\n\n## Decision stream\n\n"
+                    "- Same decision.\n- Same decision.\n- Different decision.\n")
+        # Entry texts carry the section prefix ("Decision stream :: ..."),
+        # so the stub matches on substrings, not exact keys.
+        def stub(texts):
+            return [[1.0, 0.0] if "Same decision." in t else [0.96, 0.28]
+                    for t in texts]  # cos 0.96 >= DEDUPE_SIM 0.92
+
+        real_embed, real_avail = facts.embed.embed, facts.embed.available
+        facts.embed.embed = stub
+        facts.embed.available = lambda: True
+        try:
+            findings = facts.lint(self.con)["findings"]
+            self.assertTrue(any(f["kind"] == "near-duplicate" for f in findings),
+                            "the stubbed pair must trip the near-duplicate path")
+            applied = facts.lint(self.con, apply=True)
+            self.assertEqual(1, applied["removed"])
+            texts = [e["text"] for e in facts.parse_entries(self.path)]
+            self.assertEqual(1, sum(1 for t in texts if "Same decision." in t))
+            # The near-dup survives: apply removes exact duplicates only.
+            self.assertTrue(any("Different decision." in t for t in texts))
+        finally:
+            facts.embed.embed = real_embed
+            facts.embed.available = real_avail
+
     def test_trim_moves_oldest_bullets_to_archive(self):
         content = "# lifecycle\n\n## Decision stream\n\n" + "".join(
             "- Decision number %d.\n" % i for i in range(config.MAX_TOPIC_BULLETS + 3))

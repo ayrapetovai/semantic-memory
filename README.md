@@ -28,7 +28,8 @@ MCP server for the harness. Version 0.2.0 — see the upgrade note under
     `index_rebuild` accepts a file or directory;
   - `search.py` — hybrid: SQLite FTS5 over tokens (including camelCase
     splitting; the fact table stems with porter, the symbol table stays
-    exact-token) + MiniLM vectors, merged by rank; the vector branch runs
+    exact-token) + embedding vectors (Qwen3-Embedding-0.6B by default),
+    merged by rank; the vector branch runs
     only when exact tokens cannot fill the answer, and `fast` mode skips it
     entirely;
   - `mcp_server.py` — MCP server on stdio, 20 tools, no external dependencies;
@@ -109,8 +110,8 @@ semantic-memory stats             # console script from pyproject.toml
 python init.py --check            # plugin, bridge, index and memory state
 ```
 
-The first embedding downloads the multilingual MiniLM model (~241 MB) into
-`.models`. Extras: `embeddings` (fastembed), `treesitter` (grammar parsing for
+The first embedding downloads the multilingual Qwen3-Embedding-0.6B model
+(~2.3 GB) into `.models`. Extras: `embeddings` (fastembed), `treesitter` (grammar parsing for
 js/ts/go/rust/java/kotlin/c/cpp/rb/php), `vec` (sqlite-vec, optional) and
 `dev` (pytest, ruff). Without fastembed, search still works on exact tokens;
 without `treesitter`, non-Python files fall back to heuristic parsing.
@@ -252,7 +253,9 @@ On Windows use `.venv\Scripts\python.exe` instead of `.venv/bin/python`, and
   model cache lives in `.models` (env `SEMANTIC_MEMORY_MODEL_CACHE`, default
   `<repo>/.models`) and is downloaded on the first run if there is no donor. Set
   `SEMANTIC_MEMORY_MODEL` to use a different embedding model (default
-  `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`).
+  `Qwen/Qwen3-Embedding-0.6B`). Switching the model changes vector
+  semantics and dimension — the index database is stamped with the model
+  name and reset on mismatch, so two models' vectors never share a table.
 - Output is UTF-8: on Windows the CLI reconfigures stdout, on Linux the default encoding.
 - `.gitattributes` pins LF for text files so a checkout on Windows does not rewrite
   line endings.

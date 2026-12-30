@@ -389,7 +389,11 @@ def lint(con, apply=False, min_sim=None, stale_days=None):
             else:
                 seen[key] = entry["num"]
         if dup_nums:
-            exact[topic] = dup_nums
+            # A copy, not the live set: the near-duplicate loop below adds
+            # its nums to dup_nums (so they skip the undated/stale reports),
+            # and apply=True must remove exact duplicates only — the
+            # documented contract. Aliasing made apply delete near-dups too.
+            exact[topic] = set(dup_nums)
         if len(entries) > 1 and embed.available():
             try:
                 vectors = embed.embed([e["text"] for e in entries])

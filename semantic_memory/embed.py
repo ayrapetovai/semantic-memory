@@ -1,4 +1,5 @@
-r"""Embeddings: fastembed + MiniLM (multilingual), cached in config.MODEL_CACHE.
+r"""Embeddings: fastembed + a multilingual model (Qwen3-Embedding-0.6B by
+default), cached in config.MODEL_CACHE.
 
 Vectors are stored as float32 BLOBs; cosine is computed with a numpy matrix when
 numpy is available, otherwise in pure Python. Without fastembed these functions

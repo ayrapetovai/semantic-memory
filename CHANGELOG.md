@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+- **Default embedding model → Qwen3-Embedding-0.6B (1024-dim)**: the
+  multilingual MiniLM-L12-v2 (384) was weak cross-lingually — a Russian
+  prose question against an English-identifier index fell through to
+  scattered ~0.015-score FTS doc matches. `config.MODEL_NAME` now
+  defaults to `Qwen/Qwen3-Embedding-0.6B` (fastembed; ~2.3 GB model
+  cache). Vectors belong to the model: the index database is stamped
+  with the model name (`meta.embedding_model`) and reset on mismatch,
+  so two models' vectors can never share a table and an env/default
+  switch migrates itself (the index is disposable — facts rebuild from
+  `memory/*.md`, code from the worktree). Pinned by
+  `test_model_mismatch_resets_and_stamps`.
+- **Fill test keys on query coverage, not match count**: a candidate
+  counted toward the adaptive vector-branch skip (P1.4) whenever its
+  name was among the FTS candidates — a question in another language
+  that shares common words with docstrings across the whole index
+  "filled" the answer with prose noise and never saw the meaning
+  branch. Now a candidate counts only when its indexed text
+  (qual/sig/body/doc — the fields `fts_text` concatenates) covers
+  >= `min(2, n)` of the query's content tokens and at least half of
+  them: scattered single-word matches are weak and run the vectors; a
+  literal phrase or identifier match keeps the fast path (bench
+  VectorCostTest green unchanged; new ProseFillTest/LiteralFillTest
+  pin both sides in unit tests).
+- **facts.lint apply removed near-duplicates despite the contract**:
+  `exact[topic] = dup_nums` aliased the live set the near-duplicate
+  loop mutates, so `apply=True` deleted near-dups too ("apply removes
+  exact duplicates only" — the documented contract). The Qwen3
+  default exposed it: cos("Same decision.", "Different decision.")
+  >= DEDUPE_SIM 0.92 (MiniLM scored below — the old test passed
+  vacuously), and lint apply removed 2 bullets instead of 1. Fixed
+  with a copy; the regression test stubs the vectors so the
+  near-duplicate fires deterministically on any model or none.
+
 - **Fact-side FTS stemming + per-subquestion coverage (P7)**: `fact_fts`
   switches to SQLite's porter tokenizer (`porter unicode61 remove_diacritics
   2`), so prose questions match on morphology — "floors" hits a fact about
