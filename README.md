@@ -120,6 +120,35 @@ js/ts/go/rust/java/kotlin/c/cpp/rb/php), `vec` (sqlite-vec, optional) and
 `dev` (pytest, ruff). Without fastembed, search still works on exact tokens;
 without `treesitter`, non-Python files fall back to heuristic parsing.
 
+### GPU (optional)
+
+With a discrete GPU, embeddings run on it automatically: fastembed's default
+`cuda=Device.AUTO` picks `CUDAExecutionProvider` when the installed onnxruntime
+is built with CUDA, and falls back to CPU with a warning otherwise — a GPU-less
+machine sees no change. To enable, replace the CPU-only onnxruntime with the GPU
+build (the two distributions conflict — they provide the same module):
+
+```bash
+pip uninstall -y onnxruntime
+pip install "onnxruntime-gpu[cuda,cudnn]"   # CUDA wheels; NVIDIA driver 580+
+```
+
+`SEMANTIC_MEMORY_EMBED_DEVICE` overrides the choice: `auto` (default — fastembed
+detection), `cpu` (force CPU), `cuda` (require the GPU — raises with the install
+command instead of degrading silently, including fastembed's internal CPU
+fallback). `stats`/`index_stats` report the provider actually in use
+(`provider: CUDAExecutionProvider`). Vectors are device-independent up to fp
+rounding: switching devices does not reset the index and does not change the
+model stamp.
+
+Two runtime notes from measurement on an RTX 5070 Ti (Qwen3-Embedding-0.6B):
+the CUDA provider DLL loads cuBLAS, so the bare `[cuda]` extra alone is not
+enough — cuBLAS arrives with the `[cudnn]` extra. cuDNN itself turned out to be
+optional for embedding-only (transformer, no convolutions) models: with
+`[cuda]` + cuBLAS the provider loads, cpu/gpu vectors match at cos 1.000 and
+warm query p95 is ~0.021 s (vs ~0.9 s on CPU). The `[cuda,cudnn]` command
+above remains the documented, everything-included path.
+
 ## Uninstall
 
 `uninstall.py` is the uninstaller (pure stdlib, Windows and Linux/macOS,

@@ -1201,6 +1201,9 @@ def stats(con, freshness=True, deep=False):
             # P2.3: which scan shape the current index size implies — the cached
             # matrix, bounded streaming chunks, or nothing to scan at all
             "vectorMode": _vector_mode(con, vecs),
+            # P10: the execution provider the model actually uses (None until
+            # the first embed of this process) — "did this index run on GPU?"
+            "embedProvider": embed.provider(),
             "root": root,
             "dbPath": db_path,
             "dbBytes": _file_size(db_path),

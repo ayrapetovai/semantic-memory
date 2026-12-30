@@ -2,6 +2,35 @@
 
 ## Unreleased
 
+- **GPU auto-detect for embeddings (P10)**: with a discrete GPU,
+  embedding now runs on it with zero configuration — fastembed's
+  default `cuda=Device.AUTO` selects `CUDAExecutionProvider` when the
+  installed onnxruntime is built with CUDA, falling back to CPU with a
+  warning otherwise (a GPU-less machine sees no change). New
+  `SEMANTIC_MEMORY_EMBED_DEVICE` env override: `auto` (default), `cpu`
+  (force CPU EP), `cuda` (require the GPU — raises with the install
+  command instead of degrading silently; `cuda` and `providers` are
+  mutually exclusive in fastembed, the mapping respects that).
+  `embed.provider()` reports the provider actually in use; `stats` /
+  `index_stats` / `cli stats` grow an `embedProvider` field, so "did
+  this index run on the GPU?" has an answer. Vectors are
+  device-independent up to fp rounding: switching devices does not
+  reset the index and does not change the model stamp. GPU runtime is
+  a documented manual step (README): `onnxruntime-gpu[cuda,cudnn]`
+  replaces the CPU package — the two distributions conflict.
+  Explicit `cuda` also verifies the provider after construction:
+  fastembed catches EP failures internally and falls back to CPU with
+  a warning, so construction alone cannot be trusted — the check
+  raises instead (pinned by a unit test). Measured on an RTX 5070 Ti
+  with Qwen3-Embedding-0.6B: cpu/gpu vectors match at cos 1.000 on a
+  4-text gate (incl. Russian), warm query p95 0.021 s (gate 0.20 s;
+  CPU was 0.68–0.9 s — the bench latency gate that failed on CPU is
+  green on GPU: recall p95 0.0226 s, bench/test_quality 9/9 OK).
+  Runtime findings: the CUDA provider DLL loads cuBLAS, so the bare
+  `[cuda]` extra alone is not enough (cuBLAS ships with `[cudnn]`);
+  cuDNN itself proved optional for embedding-only transformer models
+  (`[cuda]` + cuBLAS loads the provider and embeds correctly).
+
 - **Light unit tests: stubbed embeddings, features only (P12)**: the
   unit suite was model-bound — every indexing test loaded the 2.3 GB
   Qwen3 model in-process and `test_cli`'s 28 subprocesses reloaded it

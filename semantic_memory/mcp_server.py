@@ -1198,12 +1198,13 @@ def _h_index_stats(con, args):
     parser = ("tree-sitter" if codeparse_ts.available() else
               "heuristics (install .[treesitter] for grammar parsing)")
     text = ("semantic-memory index\n  root: %s\n  files: %d\n  symbols: %d\n"
-            "  calls: %d\n  languages: %s\n  parser: %s\n  embeddings: %s · %s symbols "
+            "  calls: %d\n  languages: %s\n  parser: %s\n  embeddings: %s · provider: %s · %s symbols "
             "with a vector · vector search: %s%s" % (
                 st["root"], st["files"], st["symbols"], st["calls"],
                 ", ".join("%s:%d" % (k, v) for k, v in st["languages"].items()),
                 parser,
-                "on" if st["embedded"] else "off", st["vector_coverage"],
+                "on" if st["embedded"] else "off",
+                st.get("embedProvider") or "-", st["vector_coverage"],
                 st["vectorMode"],
                 "".join("\n  " + w for w in warnings)))
     extra = []

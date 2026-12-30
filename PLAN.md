@@ -456,7 +456,7 @@ and resumability fall out of the same change.
   then re-run resumes (committed files skipped, wall time on the second
   run proportional to the remainder only).
 
-## P10 — GPU auto-detect for embeddings (planned 2026-12-30 — not implemented)
+## P10 — GPU auto-detect for embeddings (planned 2026-12-30, implemented 2026-12-30)
 
 ### Purpose and provenance
 
