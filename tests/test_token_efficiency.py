@@ -10,6 +10,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 _TMP = tempfile.mkdtemp()
 os.environ["SEMANTIC_MEMORY_DB"] = os.path.join(_TMP, "index.db")
 
+import embedstub  # noqa: E402
+
+embedstub.install()
+
 from semantic_memory import codeindex, config, db, mcp_server, search  # noqa: E402
 
 RENDER = '''"""Rendering helpers."""

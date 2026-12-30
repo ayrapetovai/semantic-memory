@@ -341,7 +341,7 @@ rebuilds re-embed only changed files.
   the registry section; a Russian prose query reaches vectors and ranks a
   relevant section in top-k; `callers` on a code symbol unchanged.
 
-## P9 — Streaming index writes: chunked embedding + per-chunk commit (planned 2026-12-30 — not implemented)
+## P9 — Streaming index writes: chunked embedding + per-chunk commit (planned 2026-12-30, implemented 2026-12-30)
 
 ### Purpose and provenance
 
@@ -732,7 +732,7 @@ Depends on P9 (chunks + progress base) and P10 (`embed_provider` field).
   mid-run, re-call — resume, final counts equal the clean run;
   `facts_add` during the run succeeds (no lock errors).
 
-## P12 — Light unit tests: stubbed embeddings, features only (planned 2026-12-30 — not implemented; owner-approved, runs after P9)
+## P12 — Light unit tests: stubbed embeddings, features only (planned 2026-12-30, implemented 2026-12-30; owner-approved)
 
 ### Purpose and provenance
 

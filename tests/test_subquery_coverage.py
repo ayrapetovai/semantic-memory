@@ -24,6 +24,10 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+import embedstub  # noqa: E402
+
+embedstub.install()
+
 from semantic_memory import db, search  # noqa: E402
 
 # Corpus for the search-level tests. F5-F8 all carry the "who calls recall"

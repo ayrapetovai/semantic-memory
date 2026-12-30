@@ -8,6 +8,10 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import embedstub  # noqa: E402
+
+embedstub.install()
+
 from semantic_memory import db, mcp_server, textsearch  # noqa: E402
 
 APP = '''"""App module."""

@@ -17,6 +17,10 @@ import unittest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+import embedstub  # noqa: E402
+
+embedstub.install()
+
 from semantic_memory import config, db, mcp_server, search  # noqa: E402
 
 # The pre-P7 schema, verbatim: fact_fts with unicode61 only. Built by hand so

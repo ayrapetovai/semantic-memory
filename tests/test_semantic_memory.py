@@ -12,6 +12,11 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# P12: deterministic fake vectors — no model load anywhere in the suite.
+import embedstub  # noqa: E402
+
+embedstub.install()
+
 _TMP = tempfile.mkdtemp()
 os.environ["SEMANTIC_MEMORY_DB"] = os.path.join(_TMP, "index.db")
 

@@ -4,14 +4,24 @@ default), cached in config.MODEL_CACHE.
 Vectors are stored as float32 BLOBs; cosine is computed with a numpy matrix when
 numpy is available, otherwise in pure Python. Without fastembed these functions
 return None and search works on text only.
+
+Test support (P12): with SEMANTIC_MEMORY_EMBED_FAKE=1, embed() returns
+deterministic fakevec hash vectors instead of loading the model — the unit
+suite exercises every vector branch without a model load or subprocess
+model reloads. available() keeps reporting the real install state.
 """
 
 import array
 import os
 
-from . import config
+from . import config, fakevec
 
 _model = None
+
+
+def fake_enabled():
+    """Whether the SEMANTIC_MEMORY_EMBED_FAKE test hook is on."""
+    return os.environ.get("SEMANTIC_MEMORY_EMBED_FAKE") == "1"
 
 
 def available():
@@ -35,6 +45,9 @@ def embed(texts):
     """Vectors for a list of texts; None when the library is unavailable."""
     if not texts:
         return []
+    if fake_enabled():
+        # Test hook (P12): deterministic hash vectors, no model load.
+        return fakevec.embed(texts)
     try:
         m = model()
     except Exception:

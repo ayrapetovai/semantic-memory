@@ -10,6 +10,13 @@ import sys
 import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# P12: deterministic fake vectors — the flag propagates to the bridge
+# subprocesses through dict(os.environ).
+import embedstub  # noqa: E402
+
+embedstub.install()
+
 TMP = tempfile.mkdtemp()
 os.makedirs(os.path.join(TMP, "src"), exist_ok=True)
 with open(os.path.join(TMP, "src", "app.py"), "w", encoding="utf-8") as f:

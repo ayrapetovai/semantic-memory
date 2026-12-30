@@ -13,6 +13,10 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+import embedstub  # noqa: E402
+
+embedstub.install()
+
 from semantic_memory import codeindex, db, freshness, mcp_server, search  # noqa: E402
 
 

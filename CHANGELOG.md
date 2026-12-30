@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Light unit tests: stubbed embeddings, features only (P12)**: the
+  unit suite was model-bound — every indexing test loaded the 2.3 GB
+  Qwen3 model in-process and `test_cli`'s 28 subprocesses reloaded it
+  each time (~22 min total). New `semantic_memory/fakevec.py`:
+  deterministic bag-of-words hashing into 64 dims (sha256-derived,
+  never `hash()` — salted per process), exposed through the
+  `SEMANTIC_MEMORY_EMBED_FAKE=1` env hook in `embed.py`; `tests/
+  embedstub.py` turns it on at module import. All 16 embedding-touching
+  test modules now run on fake vectors — no model load, no inference,
+  identical vectors across processes (CLI subprocesses inherit the flag
+  through `dict(os.environ)`). Quality/latency questions stay in
+  `bench/test_quality.py` with the real model (untouched). Suite:
+  **297 tests in ~27 s** (was 289 in ~9-22 min); proven with a
+  nonexistent `SEMANTIC_MEMORY_MODEL` — the run does not touch it.
+
 - **Streaming index writes (P9)**: the embed+write phase of `index_paths`
   runs in chunks of `config.EMBED_CHUNK` (128 texts) instead of one
   whole-index `embed.embed` call: each chunk embeds, writes the parsed

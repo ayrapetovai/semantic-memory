@@ -21,6 +21,10 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
+import embedstub  # noqa: E402
+
+embedstub.install()
+
 from semantic_memory import (  # noqa: E402
     codeindex, codeparse, codeparse_ts, db, mcp_server, search,
 )
