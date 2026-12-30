@@ -980,6 +980,15 @@ Live proposals, deferred by decision — not outstanding work:
   (`b62120b`, plus the `patch`-rename follow-up `482fcc8`). Full plan, locked
   decisions, E2E matrix and execution notes: git history at `482fcc8`;
   outcome in CHANGELOG.md and `memory/plugin.md`.
-- **FIX_BUGS_PLAN.md** (Phases 0–6) — all implemented per its own status
-  note; its two deliberate deviations (`MIN_VECTOR_SIM` 0.45, sqlite-vec ANN
-  unwired) are recorded there and in `memory/measurement.md`.
+- **FIX_BUGS_PLAN.md** (Phases 0–6, the 2026-11-23 usefulness review) — all
+  phases implemented; the file was deleted 2026-12-31 after a phase-by-phase
+  verification against the code. Full text: git history at `8d36667`. Its two
+  deliberate deviations live on in the code: `MIN_VECTOR_SIM` is 0.45, not
+  0.30 (measured gibberish-to-short-fact cosine 0.39–0.53), with
+  `MIN_VECTOR_STRONG_SIM` 0.70 guarding vector-only hits that share no query
+  token (the floor is also recorded in `memory/measurement.md`); and
+  sqlite-vec ANN is unwired — brute-force NumPy is the only backend,
+  `index_stats` warns above `ANN_WARN`, the `vec` extra stays reserved. One
+  planned item never landed: the `SCAN_TTL` recall guard — its goal (no tree
+  hashing on recall) is met by the bridge's `open_db(scan_code=False)` plus
+  the single-connection serve instead.
