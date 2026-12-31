@@ -1102,8 +1102,10 @@ Measurements grounding the design (RTX 5070 Ti + onnxruntime-gpu 1.32,
   server (opencode provider "local", 127.0.0.1:47831/v1, api_key false)
   serves /v1/chat/completions, /v1/completions, /v1/responses and
   /v1/messages only — /v1/embeddings is not implemented, so the
-  OpenAI-compatible embeddings backend (P16 candidate) stays deferred
-  until an endpoint exists.
+  OpenAI-compatible embeddings backend (P16 candidate) stays deferred.
+  Owner decision 2026-12-31: basalt will not gain /v1/embeddings in the
+  foreseeable future — P16 is closed as rejected, not merely deferred;
+  revisit only if a different local embeddings source appears.
 
 ## BUG — Zero-symbol files: outline misreport + code-search blind spot (found 2026-12-31 — fix pending owner decision)
 
