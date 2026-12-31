@@ -123,8 +123,10 @@ class SemanticMemoryTest(unittest.TestCase):
         self.assertIn("build_index", names)
         outline = self.con.execute(
             "SELECT qual FROM sym WHERE file = 'src/service.py' ORDER BY start").fetchall()
+        # The preamble module symbol leads the file (start = 1).
         self.assertEqual([r[0] for r in outline],
-                         ["build_index", "Store", "Store.load", "search"])
+                         ["src/service.py", "build_index", "Store", "Store.load",
+                          "search"])
 
     def test_js_symbols(self):
         rows = self.con.execute(
@@ -221,7 +223,9 @@ class SemanticMemoryTest(unittest.TestCase):
         finally:
             embed.embed = real
         self.assertEqual(files, 1)
-        self.assertEqual(4, symbols)
+        # 4 parsed symbols + the preamble module symbol (the file has a
+        # docstring and an import above its first def).
+        self.assertEqual(5, symbols)
         rows = self.con.execute(
             "SELECT id FROM sym_vec WHERE id IN (SELECT id FROM sym WHERE file = 'src/service.py')"
         ).fetchall()

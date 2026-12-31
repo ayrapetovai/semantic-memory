@@ -329,10 +329,20 @@ def main(argv=None):
     if cmd == "outline":
         rows = con.execute("SELECT qual, kind, start, end, sig FROM sym WHERE file = ? "
                            "ORDER BY start", (args.arg,)).fetchall()
-        if not rows:
-            print("file not indexed")
-            return 1
         state = freshness.file_state(con, rt, args.arg)
+        if not rows:
+            # A symbol-less file can still be indexed (a facade, a
+            # constants-only module): report what the index knows instead of
+            # claiming a miss the file row does not support.
+            row = con.execute("SELECT lines, bytes, summary FROM file "
+                              "WHERE path = ?", (args.arg,)).fetchone()
+            if row:
+                print("file indexed, no symbols: %d lines, %d bytes" % row[:2])
+                print("  %s%s" % (row[2], freshness.marker(state)))
+                return 0
+            print("file not indexed: %s"
+                  % codeindex.not_indexed_reason(rt, args.arg))
+            return 1
         print("outline of %s%s:" % (args.arg, freshness.marker(state)))
         for r in rows:
             print("  %d-%d  %s [%s]  %s" % (r[2], r[3], r[0], r[1], (r[4] or "")[:100]))

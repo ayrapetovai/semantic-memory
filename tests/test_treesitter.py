@@ -503,7 +503,7 @@ class ParserDispatchTest(unittest.TestCase):
             self.assertEqual(hand.symbols, [])
 
     def test_parser_gen_reflects_the_optional_dependency(self):
-        expected = "3-ts" if codeparse_ts.AVAILABLE else "3"
+        expected = "4-ts" if codeparse_ts.AVAILABLE else "4"
         self.assertEqual(codeindex.PARSER_GEN, expected)
 
     def test_index_stats_reports_the_parser_mode(self):

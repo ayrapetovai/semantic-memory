@@ -16,8 +16,10 @@ from . import codeparse, codeparse_ts, config, db, embed
 
 MAX_SYMBOLS_PER_FILE = 10000
 # The stamp flips when the optional tree-sitter dependency appears or goes,
-# so a fresh install re-parses every file with the better parser.
-PARSER_GEN = "3-ts" if codeparse_ts.AVAILABLE else "3"
+# so a fresh install re-parses every file with the better parser. Generation
+# 4 adds the preamble (module) symbol: files indexed by an older generation
+# lack it, so the next full run reparses every file.
+PARSER_GEN = "4-ts" if codeparse_ts.AVAILABLE else "4"
 PARSER_GEN_KEY = "parser_gen"
 
 
@@ -53,6 +55,38 @@ def _coverage_ok(rel_path):
             rx.match(rel_path) for rx in config.INDEX_INCLUDE_RES):
         return False
     return True
+
+
+def not_indexed_reason(root, rel_path):
+    """Why a path has no file row, one short phrase for the outline tools.
+
+    Checks the walk's own gates in order (path safety, directory gates,
+    extension, coverage globs, size); a path that passes all of them simply
+    has not been indexed yet.
+    """
+    full = config.safe_path(root, rel_path)
+    if full is None:
+        return "path escapes the root"
+    if not os.path.isfile(full):
+        return "file not found"
+    for part in rel_path.replace("\\", "/").split("/")[:-1]:
+        if part in config.SKIP_DIRS:
+            return "directory %r is skipped" % part
+        if part.startswith(".") and part not in config.ALLOW_DOT_DIRS:
+            return "dot-directory %r is not indexed" % part
+    ext = os.path.splitext(full)[1].lower()
+    if ext in config.SKIP_SUFFIXES:
+        return "extension %r is never indexed" % ext
+    if ext not in config.CODE_EXT:
+        return "extension %r is not indexed" % (ext or "(none)")
+    if not _coverage_ok(rel_path.replace("\\", "/")):
+        return "excluded by the coverage globs"
+    try:
+        if os.path.getsize(full) > config.size_limit(ext):
+            return "file is over the size limit"
+    except OSError:
+        return "file is unreadable"
+    return "new since the last index — run index"
 
 
 def _walk_code(root):
@@ -338,6 +372,43 @@ def fts_text(sym):
     return "%s %s\n%s\n%s %s" % (sym.qual, sym.sig, sym.body, sym.doc, tokens)
 
 
+def _preamble_symbol(rp, fp):
+    """Synthesized (module) symbol: the file preamble, lines 1..N.
+
+    The preamble runs from line 1 to the line before the first parsed symbol
+    — the whole file when the file has none: docstring, header comments,
+    imports, __all__. This is the text that identifies a file but belongs to
+    no symbol, so a per-symbol index never sees it: facades and
+    constants-only modules would be invisible to code search, and every
+    file's docstring would stay unsearchable. Markdown is skipped — its
+    sections already cover the content. None when the preamble is blank: an
+    empty file stays symbol-less and the outline tools say so honestly.
+    """
+    if fp.lang == "markdown":
+        return None
+    end = min((s.start for s in fp.symbols), default=len(fp.lines) + 1) - 1
+    if end <= 0:
+        return None
+    lines = fp.lines[:end]
+    if not any(s.strip() for s in lines):
+        return None
+    sig = next(s.strip() for s in lines if s.strip())
+    return codeparse.Symbol(rp, rp, "module", 1, end, sig, "",
+                            "\n".join(lines)[:config.MAX_BODY_CHARS])
+
+
+def _indexed_symbols(rp, fp):
+    """The symbols written for one file: its preamble module symbol first.
+
+    The preamble takes slot 0, so real symbols are capped one lower; ids are
+    rebuilt per file on every reindex (purge + rewrite), so the shift never
+    crosses a file boundary.
+    """
+    pre = _preamble_symbol(rp, fp)
+    cap = MAX_SYMBOLS_PER_FILE - (1 if pre is not None else 0)
+    return ([pre] if pre is not None else []) + fp.symbols[:cap]
+
+
 def _write_parsed_file(con, entry, span_start, all_vec, indexed_at):
     """Write one parsed file's rows (symbols, fts, vectors, calls, refs, file).
 
@@ -349,7 +420,7 @@ def _write_parsed_file(con, entry, span_start, all_vec, indexed_at):
     rp, fp, digest, size, mtime_ns = entry
     purge_file(con, rp)
     base = file_base(con, rp)
-    for i, sym in enumerate(fp.symbols[:MAX_SYMBOLS_PER_FILE]):
+    for i, sym in enumerate(_indexed_symbols(rp, fp)):
         rid = base + i + 1
         con.execute(
             "INSERT INTO sym (id, file, name, qual, kind, start, end, sig, doc, body)"
@@ -467,8 +538,8 @@ def index_paths(con, root, paths, force=False, advance_parser_gen=False,
 
     texts = []
     spans = []
-    for _, fp, _, _, _ in parsed:
-        syms = fp.symbols[:MAX_SYMBOLS_PER_FILE]
+    for rp, fp, _, _, _ in parsed:
+        syms = _indexed_symbols(rp, fp)
         spans.append((len(texts), len(syms)))
         texts.extend(embed_text(s) for s in syms)
 

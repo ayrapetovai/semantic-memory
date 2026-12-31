@@ -137,14 +137,15 @@ class StreamingIndexTest(unittest.TestCase):
 
     def test_zero_symbol_file_indexed(self):
         # A file without symbols never enters a chunk; the flush after the
-        # loop must still write it.
+        # loop must still write it. Generation 4 adds its whole text as one
+        # preamble (module) symbol: a constants-only file is searchable too.
         with open(os.path.join(self.tmp, "empty.py"), "w",
                   encoding="utf-8") as f:
             f.write("x = 1\n")
         config.EMBED_CHUNK = 10
         files, symbols, _ = self._run(_StubEmbed())
         self.assertEqual(files, 13)
-        self.assertEqual(symbols, 60)
+        self.assertEqual(symbols, 61)  # 12×5 defs + empty.py's preamble symbol
         row = self.con.execute(
             "SELECT COUNT(*) FROM file WHERE path = 'empty.py'").fetchone()
         self.assertEqual(row[0], 1)

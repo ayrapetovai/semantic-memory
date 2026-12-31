@@ -861,10 +861,23 @@ def _h_file_outline(con, args):
     rows = con.execute(
         "SELECT qual, kind, start, end, sig FROM sym WHERE file = ? "
         "ORDER BY start", (rp,)).fetchall()
-    if not rows:
-        msg = "File %r is not indexed." % rp
-        return ToolResult({"path": rp, "symbols": [], "message": msg}, msg)
     state = freshness.file_state(con, root(), rp)
+    if not rows:
+        # A symbol-less file can still be indexed (a facade, a
+        # constants-only module): report what the index knows instead of
+        # claiming a miss the file row does not support.
+        row = con.execute("SELECT lines, bytes, summary FROM file "
+                          "WHERE path = ?", (rp,)).fetchone()
+        if row:
+            msg = ("File %r is indexed but has no symbols (%d lines, %d "
+                   "bytes).\nSummary: %s%s" % (rp, row[0], row[1], row[2],
+                                               freshness.marker(state)))
+            return ToolResult({"path": rp, "indexed": True, "symbols": [],
+                               "freshness": state, "message": msg}, msg)
+        msg = "File %r is not indexed: %s." % (
+            rp, codeindex.not_indexed_reason(root(), rp))
+        return ToolResult({"path": rp, "indexed": False, "symbols": [],
+                           "freshness": state, "message": msg}, msg)
     symbols = [{"qual": qual, "kind": kind, "start": start, "end": end, "sig": sig}
                for qual, kind, start, end, sig in rows]
     stale_lines, stale = freshness.stale_report([state])

@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- **Preamble (module) symbol + honest outline for symbol-less files**: every
+  indexed file now carries one synthesized `kind="module"` symbol spanning its
+  preamble — module docstring, header comments, imports, `__all__`, or the
+  whole file when it has no definitions — so the text a per-symbol index never
+  saw became searchable: re-export facades and constants-only modules (tg-cli's
+  `agentd_ops.py`, `harness.py`, `harness_prompts.py`) are no longer black
+  holes for `code_search`, and every file's module docstring joined FTS and
+  vectors. Markdown is skipped — its sections own the content. The preamble
+  takes symbol slot 0; ids are rebuilt per file on every reindex, so the shift
+  stays inside the file. `PARSER_GEN` bumped to 4: existing indexes re-parse on
+  the next full run. `file_outline`/`outline` no longer call an indexed
+  symbol-less file "not indexed" — they report what the index knows (lines,
+  bytes, summary) or, for a real miss, the walk gate that excluded the path
+  (`codeindex.not_indexed_reason`). Found via the tg-cli data-flow mapping
+  (PLAN.md "BUG" section, option (a), owner-approved 2026-12-31). Tests:
+  `test_preamble_symbol.py` (7); the exact-count and outline-list cases in the
+  existing suites move with the new symbol (370 pass).
+
 - **Ephemeral VRAM window (P15)**: `SEMANTIC_MEMORY_EMBED_DEVICE=ephemeral`
   keeps the embedding model in RAM at rest and copies it into VRAM only while
   indexing runs — `codeindex.index_paths` wraps its chunk loop in
