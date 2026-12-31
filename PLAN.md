@@ -1096,9 +1096,14 @@ Measurements grounding the design (RTX 5070 Ti + onnxruntime-gpu 1.32,
   the [cuda] extra only); production Qwen3 does not — no action unless
   MiniLM GPU is wanted. (3) gpu_status "loaded" means the EP initialized;
   actual device residency depends on free VRAM (ORT node scattering).
-- Pending owner decision: add SEMANTIC_MEMORY_EMBED_DEVICE=ephemeral to the
-  MCP config (the opencode.jsonc semantic-memory block carries command only)
-  so the resting server stops holding the model; restart required.
+- 2026-12-31: owner approved — SEMANTIC_MEMORY_EMBED_DEVICE=ephemeral added
+  to the MCP config (opencode.jsonc semantic-memory block, environment key);
+  the owner restarts MCP and tests. Basalt probe recorded: the local LLM
+  server (opencode provider "local", 127.0.0.1:47831/v1, api_key false)
+  serves /v1/chat/completions, /v1/completions, /v1/responses and
+  /v1/messages only — /v1/embeddings is not implemented, so the
+  OpenAI-compatible embeddings backend (P16 candidate) stays deferred
+  until an endpoint exists.
 
 ## Deferred register (carried over)
 
