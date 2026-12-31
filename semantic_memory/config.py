@@ -119,6 +119,13 @@ def size_limit(ext):
 # frequent enough for progress to be observable, and fastembed batching stays
 # efficient (per-file chunks would be too small: ~17 symbols/file on tg-cli).
 EMBED_CHUNK = 128
+# P15: smallest indexing run that earns the ephemeral VRAM window
+# (SEMANTIC_MEMORY_EMBED_DEVICE=ephemeral). Building the CUDA session costs
+# seconds (model parse + host-to-device upload); below this many texts the
+# CPU master finishes first, so tiny re-indexes never touch VRAM. Measured
+# break-even on RTX 5070 Ti + Qwen3-0.6B: ~30 texts (GPU 146.7 texts/s vs
+# CPU 8.4, window build ~3 s).
+VRAM_WINDOW_MIN_TEXTS = int(os.environ.get("SEMANTIC_MEMORY_VRAM_MIN_TEXTS", "32"))
 # A symbol miss may inspect files the index has not seen (or has since changed),
 # but only up to these bounds. The scan runs only on a miss, never on normal search.
 MISS_SCAN_FILES = int(os.environ.get("SEMANTIC_MEMORY_MISS_SCAN_FILES", "2000"))

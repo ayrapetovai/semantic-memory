@@ -952,6 +952,127 @@ risks hiding real debt.
 
 - `python -m pytest tests/` green; `ruff check` clean on the changed files.
 
+## P15 — Ephemeral VRAM window: RAM master at rest, GPU only while indexing (planned 2026-12-31, implemented 2026-12-31; owner-approved)
+
+### Purpose and provenance
+
+P10 (2026-12-30) put embeddings on a discrete GPU automatically:
+`SEMANTIC_MEMORY_EMBED_DEVICE=auto` rides `CUDAExecutionProvider` whenever
+onnxruntime is GPU-built. Side effect: the resting MCP process became a
+permanent VRAM tenant — the Qwen3-0.6B master (~2.2 GB of weights) sits in
+VRAM 24/7 on a 16 GB card the owner also uses for other programs. The owner's
+requirement (2026-12-31): the model lives in RAM at rest; VRAM serves indexing
+only and returns to the driver when the run ends; the next indexing run copies
+it back in. Verified goal: the freed VRAM must be allocatable by another
+process.
+
+Measurements grounding the design (RTX 5070 Ti + onnxruntime-gpu 1.32,
+2026-12-31; MiniLM 224 MB as the lifecycle proxy, Qwen3 extrapolated):
+
+- dispose returns memory: `del` + `gc.collect()` freed the session within
+  ~0.5 s (wrapper refs + ORT arena shrinkage); a separate process
+  `cudaMalloc`ed the whole freed volume (rc=0). Floor: ~200 MiB idle CUDA
+  context until process exit.
+- no accumulation: 3 wrapper cycles + 6 raw cycles stayed flat.
+- throughput: Qwen3 GPU 146.7 texts/s vs CPU 8.4 (17.5×); CPU query ~50 ms;
+  window build ~2.5–4 s for Qwen3 (0.91 s of it is the 2.23 GB cold read
+  from the OS file cache).
+- CPU master: ~1.8 GB RAM, ~2.5 s build — an acceptable resting tenant.
+
+### Design decisions (locked)
+
+1. Fourth device value `ephemeral` (`auto|cpu|cuda` keep their P10 behavior):
+   the at-rest master builds with `providers=["CPUExecutionProvider"]` (RAM);
+   the CUDA session is built lazily and exists only inside a window.
+2. `embed.vram_window()` — context manager marking the span. Depth is
+   per-thread (`threading.local`), so a query served during a background
+   rebuild (P11) never rides the indexer's window. The outermost close drops
+   the session (`del` + `gc.collect()`) on every exit path, exceptions
+   included.
+3. The window wraps `codeindex.index_paths`'s chunk loop (the P9 substrate) —
+   the only bulk embedder. `index_root`'s vector-repair tail routes through
+   `index_paths` and windows the same way when it is large enough.
+4. Threshold `config.VRAM_WINDOW_MIN_TEXTS` (default 32, env
+   `SEMANTIC_MEMORY_VRAM_MIN_TEXTS`): below it the CPU master beats the
+   session build, so tiny incremental re-indexes never touch VRAM. The owner's
+   initial guidance was ~256 (conservative against build variance); 32 is the
+   measured break-even at the rates above (~27 texts) — the deviation is
+   recorded here, and the env knob makes either value a config choice.
+5. Degrade is sticky and process-wide: a window whose CUDA EP cannot load —
+   or that fastembed silently falls back to CPU (the P10 finding) — sets
+   `_gpu_degraded`; every later embed routes to the CPU master,
+   `gpu_status()` reports "degraded", and no window ever retries the GPU.
+6. Stats surface: `embedMode` (normalized device setting) + `embedGpu`
+   (None outside ephemeral; idle|loaded|degraded inside). `embedProvider`
+   keeps its P10 meaning — the master's provider. Text surfaces (MCP
+   `index_stats`, `cli stats`) append `· gpu: <state>` in ephemeral mode
+   only, so other modes render byte-identical.
+7. The P12 fake hook (`SEMANTIC_MEMORY_EMBED_FAKE`) short-circuits before any
+   model routing — the window lifecycle stays invisible to the unit suite.
+8. No TTL on the session: the owner's requirement is "after indexing — gone";
+   the immediate drop on close is exact, a TTL would only hold VRAM longer.
+
+### Considered and rejected
+
+- torch backend for the embedding model: replaces the fastembed/ORT stack and
+  risks numeric divergence in stored vectors (the P10 device-independence
+  invariant covers fp rounding within ORT, not a backend swap).
+- One persistent CUDA session + arena shrinkage only: weights stay resident —
+  VRAM is occupied at rest, which is exactly what the owner asked to remove.
+- Injecting an external `InferenceSession` into fastembed: the library does
+  not accept external sessions; the two-session design (CPU master +
+  ephemeral CUDA) is the supported shape.
+- TTL-based eviction: holds VRAM after the run ends; the requirement is
+  immediate return.
+
+### Acceptance criteria
+
+1. ephemeral: at rest no CUDA session exists (`gpu: idle`; the ~200 MiB idle
+   context is the floor); during indexing the CUDA session serves the chunk
+   loop; after the run the VRAM is returned (measured: separate-process
+   `cudaMalloc` of the freed volume succeeds).
+2. `auto`/`cpu`/`cuda` behavior is unchanged from P10 — existing stats keys
+   keep their values; `embedMode`/`embedGpu` are additive.
+3. A run below the threshold never builds a CUDA session.
+4. Queries and facts outside a window never ride the GPU session (the
+   per-thread depth pins this).
+5. An unloadable CUDA EP degrades to the CPU master for the process lifetime
+   (`gpu: degraded`), vectors still served.
+6. Vectors stay device-independent (P10 invariant): the ephemeral switch does
+   not touch the model stamp and does not reset the index.
+7. Live acceptance on Qwen3 (nvidia-smi before/during/after a tg-cli window +
+   run timings): pending owner VRAM headroom (~3 GiB free needed at the time
+   of writing); the mechanism itself is proven on the MiniLM proxy.
+
+### Non-goals (deferred)
+
+- No adaptive VRAM budgeting — the threshold env knob is the control.
+- No GPU for queries/facts (indexing-only by requirement; warm CPU query
+  ~50 ms is acceptable).
+- No fastembed/onnxruntime version or pin changes.
+- P14 (dupes baseline) is a separate task and keeps its number.
+
+### Implementation order
+
+1. `embed.py`: `mode()`, the ephemeral branch of `_device_kwargs()`,
+   `_build_gpu_model()`, `vram_window()`, `_active()`, `gpu_status()`.
+2. `config.py`: `VRAM_WINDOW_MIN_TEXTS`.
+3. `codeindex.py`: `_embed_window()` + the chunk-loop wrap in `index_paths`.
+4. `search.py`: stats `embedMode`/`embedGpu`; `mcp_server.py` + `cli.py`
+   text `· gpu:` suffix.
+5. `tests/test_embed_ephemeral.py` (16 cases); docs: README, this plan,
+   CHANGELOG, memory bullet.
+
+### Gates and verification
+
+- pytest: 363 passed (347 + 16 new); ruff clean.
+- Unit-pinned: window lifecycle (build/drop/rebuild/nesting/exception),
+  threshold gating both sides, sticky degrade (both failure shapes),
+  fake-hook bypass, mode normalization, stats keys, codeindex integration
+  (over/under threshold).
+- Live acceptance on Qwen3: owner's step (nvidia-smi deltas + tg-cli
+  timings), once ~3 GiB of VRAM is free.
+
 ## Deferred register (carried over)
 
 Live proposals, deferred by decision — not outstanding work:

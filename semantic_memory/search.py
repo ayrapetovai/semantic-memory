@@ -1207,6 +1207,11 @@ def stats(con, freshness=True, deep=False):
             # P10: the execution provider the model actually uses (None until
             # the first embed of this process) — "did this index run on GPU?"
             "embedProvider": embed.provider(),
+            # P15: device mode + ephemeral VRAM window state (None outside
+            # ephemeral mode; idle|loaded|degraded) — "is VRAM serving
+            # indexing right now, or is the model at rest?"
+            "embedMode": embed.mode(),
+            "embedGpu": embed.gpu_status(),
             # P11: run observability — the progress dict while a run is live
             # (null when idle or the run died), its elapsed seconds, and the
             # last recorded background-run error (null when none)

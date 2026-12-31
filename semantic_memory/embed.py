@@ -5,7 +5,7 @@ Vectors are stored as float32 BLOBs; cosine is computed with a numpy matrix when
 numpy is available, otherwise in pure Python. Without fastembed these functions
 return None and search works on text only.
 
-Device selection (P10): SEMANTIC_MEMORY_EMBED_DEVICE (auto|cpu|cuda,
+Device selection (P10): SEMANTIC_MEMORY_EMBED_DEVICE (auto|cpu|cuda|ephemeral,
 default auto). auto passes nothing to fastembed, whose own default
 (cuda=Device.AUTO) picks CUDAExecutionProvider whenever onnxruntime was
 built with it and falls back to CPU with a warning otherwise — a GPU-less
@@ -16,6 +16,20 @@ uses — stats surfaces it so "did this index run on the GPU?" has an
 answer. Vectors are device-independent up to fp rounding: the model stamp
 does not change with the device and no index reset happens on a switch.
 
+Ephemeral VRAM window (P15): ephemeral keeps the model in RAM at rest and
+copies it into VRAM only while indexing runs. embed.vram_window() marks such
+a window — codeindex.index_paths opens one around its chunk loop, and only
+for runs of at least config.VRAM_WINDOW_MIN_TEXTS texts (below that the CPU
+master beats the session build). embed() inside a window uses a lazily built
+CUDA session; the outermost close drops it (del + gc.collect() returns
+weights and arenas to the driver — measured back within ~0.5 s on an
+RTX 5070 Ti, an idle CUDA context of ~200 MiB left until process exit).
+Queries, facts and every embed outside a window run on the CPU master
+(~50 ms per query). Depth is per-thread: a query served during a background
+rebuild never rides the indexer's window. A window whose CUDA EP cannot load
+degrades to the CPU master for the process lifetime; gpu_status() reports
+idle|loaded|degraded (None outside ephemeral) and stats surfaces it.
+
 Test support (P12): with SEMANTIC_MEMORY_EMBED_FAKE=1, embed() returns
 deterministic fakevec hash vectors instead of loading the model — the unit
 suite exercises every vector branch without a model load or subprocess
@@ -23,11 +37,20 @@ model reloads. available() keeps reporting the real install state.
 """
 
 import array
+import contextlib
+import gc
 import os
+import threading
 
 from . import config, fakevec
 
 _model = None
+# P15 ephemeral VRAM window state: the CUDA session exists only inside
+# vram_window(); the depth is per-thread so a concurrent query never rides
+# the indexer's window, and the degrade is sticky for the process.
+_gpu_model = None
+_window_depth = threading.local()
+_gpu_degraded = False
 
 
 def fake_enabled():
@@ -53,13 +76,21 @@ def _device_kwargs():
     setting = setting.strip().lower()
     if setting == "auto":
         return {}
-    if setting == "cpu":
+    if setting in ("cpu", "ephemeral"):
+        # ephemeral keeps the at-rest master on the CPU (RAM); its CUDA
+        # session is built lazily inside vram_window() (_build_gpu_model).
         return {"providers": ["CPUExecutionProvider"]}
     if setting == "cuda":
         return {"cuda": True}
     raise ValueError(
-        "SEMANTIC_MEMORY_EMBED_DEVICE must be auto, cpu or cuda (got %r)"
-        % setting)
+        "SEMANTIC_MEMORY_EMBED_DEVICE must be auto, cpu, cuda or ephemeral "
+        "(got %r)" % setting)
+
+
+def mode():
+    """The configured device mode, normalized; display-only, never raises."""
+    return os.environ.get(
+        "SEMANTIC_MEMORY_EMBED_DEVICE", "auto").strip().lower() or "auto"
 
 
 _CUDA_HINT = (
@@ -109,6 +140,83 @@ def provider():
         return None
 
 
+def _build_gpu_model():
+    """The ephemeral CUDA session for an open window; None when degraded.
+
+    Mirrors model()'s explicit-cuda provider check: fastembed falls back to
+    CPU with a warning when the EP cannot load, and a window must not hold a
+    CPU session under a GPU name (nor pay the ~2 GB master build for it).
+    The degrade is sticky for the process; gpu_status() reports "degraded".
+    """
+    global _gpu_model, _gpu_degraded
+    os.environ["FASTEMBED_CACHE_PATH"] = config.MODEL_CACHE
+    from fastembed import TextEmbedding
+    try:
+        m = TextEmbedding(model_name=config.MODEL_NAME, cuda=True)
+        session = getattr(m.model, "model", m.model)
+        providers = session.get_providers()
+    except Exception:
+        _gpu_degraded = True
+        return None
+    if not providers or providers[0] != "CUDAExecutionProvider":
+        del m
+        gc.collect()
+        _gpu_degraded = True
+        return None
+    _gpu_model = m
+    return m
+
+
+@contextlib.contextmanager
+def vram_window():
+    """Mark the span during which indexing may hold the CUDA session (P15).
+
+    Depth is counted per thread; the session is dropped when the outermost
+    window closes — on every exit path, so an embedding that raises still
+    releases what the window allocated. Indexing runs are single-threaded
+    per process in practice; the counter is not a lock.
+    """
+    global _gpu_model
+    _window_depth.depth = getattr(_window_depth, "depth", 0) + 1
+    try:
+        yield
+    finally:
+        _window_depth.depth = max(getattr(_window_depth, "depth", 1) - 1, 0)
+        if _window_depth.depth == 0:
+            m, _gpu_model = _gpu_model, None
+            if m is not None:
+                del m
+                gc.collect()
+
+
+def _depth():
+    """This thread's open-window depth; 0 outside any window."""
+    return getattr(_window_depth, "depth", 0)
+
+
+def _active():
+    """The model embed() uses now: the window's CUDA session inside an open
+    ephemeral window, otherwise the at-rest master."""
+    if _depth() > 0 and not _gpu_degraded and mode() == "ephemeral":
+        if _gpu_model is None:
+            _build_gpu_model()
+        if _gpu_model is not None:
+            return _gpu_model
+    return model()
+
+
+def gpu_status():
+    """The ephemeral VRAM window state for stats surfaces: None outside
+    ephemeral mode, else "idle" | "loaded" | "degraded"."""
+    if mode() != "ephemeral":
+        return None
+    if _gpu_degraded:
+        return "degraded"
+    if _gpu_model is not None:
+        return "loaded"
+    return "idle"
+
+
 def embed(texts):
     """Vectors for a list of texts; None when the library is unavailable."""
     if not texts:
@@ -117,7 +225,7 @@ def embed(texts):
         # Test hook (P12): deterministic hash vectors, no model load.
         return fakevec.embed(texts)
     try:
-        m = model()
+        m = _active()
     except Exception:
         return None
     out = []

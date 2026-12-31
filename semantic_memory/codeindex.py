@@ -5,6 +5,7 @@ file_index * MAX_SYMBOLS_PER_FILE + position. A file is rebuilt only when its
 sha256 changed; a deleted file is dropped from the index.
 """
 
+import contextlib
 import datetime
 import hashlib
 import json
@@ -394,6 +395,17 @@ def _write_parsed_file(con, entry, span_start, all_vec, indexed_at):
     )
 
 
+def _embed_window(n_texts):
+    """The VRAM window for the chunk loop (P15), or a no-op below the
+    threshold: a run of fewer texts finishes faster on the CPU master than
+    the ephemeral CUDA session costs to build. Outside ephemeral mode the
+    window changes nothing — embed() routes to the at-rest model either way.
+    """
+    if n_texts >= config.VRAM_WINDOW_MIN_TEXTS:
+        return embed.vram_window()
+    return contextlib.nullcontext()
+
+
 def index_paths(con, root, paths, force=False, advance_parser_gen=False,
                 progress=None, publish=False):
     """Index the given files, skipping unchanged ones. Returns (files, symbols, changed).
@@ -496,22 +508,26 @@ def index_paths(con, root, paths, force=False, advance_parser_gen=False,
     try:
         publish_progress(0)
         con.commit()
-        for c0 in range(0, len(texts), config.EMBED_CHUNK):
-            c1 = min(c0 + config.EMBED_CHUNK, len(texts))
-            chunk = texts[c0:c1]
-            vecs = embed.embed(chunk)
-            if vecs is not None and len(vecs) == len(chunk):
-                # vectors are attached by position, so a short batch would
-                # give later symbols the wrong vector: drop only this
-                # chunk's vectors — index_root's re-embed pass recovers them.
-                for j, vec in enumerate(vecs):
-                    all_vec[c0 + j] = vec
-            write_ready(c1)
-            publish_progress(file_ptr)
-            con.commit()
-            if progress is not None and file_ptr != reported:
-                reported = file_ptr
-                progress(file_ptr, total)
+        # P15: the window covers the whole chunk loop — the CUDA session is
+        # built on the first embed inside it and dropped when the loop ends
+        # (or fails), so VRAM serves indexing only, never the resting process.
+        with _embed_window(len(texts)):
+            for c0 in range(0, len(texts), config.EMBED_CHUNK):
+                c1 = min(c0 + config.EMBED_CHUNK, len(texts))
+                chunk = texts[c0:c1]
+                vecs = embed.embed(chunk)
+                if vecs is not None and len(vecs) == len(chunk):
+                    # vectors are attached by position, so a short batch would
+                    # give later symbols the wrong vector: drop only this
+                    # chunk's vectors — index_root's re-embed pass recovers them.
+                    for j, vec in enumerate(vecs):
+                        all_vec[c0 + j] = vec
+                write_ready(c1)
+                publish_progress(file_ptr)
+                con.commit()
+                if progress is not None and file_ptr != reported:
+                    reported = file_ptr
+                    progress(file_ptr, total)
         # Files without symbols never enter a chunk; flush them here.
         write_ready(len(texts))
         con.commit()

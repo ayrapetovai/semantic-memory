@@ -136,10 +136,22 @@ pip install "onnxruntime-gpu[cuda,cudnn]"   # CUDA wheels; NVIDIA driver 580+
 `SEMANTIC_MEMORY_EMBED_DEVICE` overrides the choice: `auto` (default — fastembed
 detection), `cpu` (force CPU), `cuda` (require the GPU — raises with the install
 command instead of degrading silently, including fastembed's internal CPU
-fallback). `stats`/`index_stats` report the provider actually in use
-(`provider: CUDAExecutionProvider`). Vectors are device-independent up to fp
+fallback), `ephemeral` (the model lives in RAM at rest; VRAM serves indexing
+only — see below). `stats`/`index_stats` report the provider actually in use
+(`provider: CUDAExecutionProvider`) and, in ephemeral mode, the window state
+(`gpu: idle|loaded|degraded`). Vectors are device-independent up to fp
 rounding: switching devices does not reset the index and does not change the
 model stamp.
+
+`ephemeral` leaves the VRAM to everything else: the at-rest model is a CPU
+master (~1.8 GB RAM for Qwen3-0.6B), and an indexing run copies it into VRAM
+for the duration of its chunk loop, then drops the session (measured: the
+driver reclaims weights and arenas within ~0.5 s — a separate process can
+allocate the freed volume). Runs below `SEMANTIC_MEMORY_VRAM_MIN_TEXTS` texts
+(default 32, the measured break-even where GPU throughput starts beating the
+CPU master) never open the window; queries and facts always run on the
+master. A window whose CUDA EP cannot load degrades to the CPU master for the
+process lifetime (`gpu: degraded`).
 
 Two runtime notes from measurement on an RTX 5070 Ti (Qwen3-Embedding-0.6B):
 the CUDA provider DLL loads cuBLAS, so the bare `[cuda]` extra alone is not

@@ -123,9 +123,11 @@ def main(argv=None):
         print("facts: %d · files: %d · symbols: %d · calls: %d"
               % (st["facts"], st["files"], st["symbols"], st["calls"]))
         print("languages: %s" % ", ".join("%s:%d" % kv for kv in st["languages"].items()))
-        print("embeddings: %s · provider: %s · %s symbols with a vector · vector search: %s · model: %s"
+        # P15: the ephemeral VRAM window state, ephemeral mode only.
+        gpu = (" · gpu: %s" % st["embedGpu"]) if st.get("embedGpu") else ""
+        print("embeddings: %s · provider: %s%s · %s symbols with a vector · vector search: %s · model: %s"
               % ("on" if st["embedded"] else "off",
-                 st.get("embedProvider") or "-", st["vector_coverage"],
+                 st.get("embedProvider") or "-", gpu, st["vector_coverage"],
                  st["vectorMode"], config.MODEL_NAME))
         if st.get("indexing"):
             prog = st["indexing"]

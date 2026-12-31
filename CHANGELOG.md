@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Ephemeral VRAM window (P15)**: `SEMANTIC_MEMORY_EMBED_DEVICE=ephemeral`
+  keeps the embedding model in RAM at rest and copies it into VRAM only while
+  indexing runs — `codeindex.index_paths` wraps its chunk loop in
+  `embed.vram_window()` (runs below `SEMANTIC_MEMORY_VRAM_MIN_TEXTS`, default
+  32 = the measured break-even, stay on the CPU master), and the outermost
+  close drops the CUDA session (`del` + `gc.collect()`; measured: the driver
+  reclaims weights and arenas within ~0.5 s, a separate process can
+  `cudaMalloc` the freed volume). Depth is per-thread: queries and facts —
+  including one served during a background rebuild — never ride the window.
+  An unloadable CUDA EP degrades to the CPU master for the process lifetime.
+  `stats`/`index_stats` gain `embedMode` + `embedGpu` (idle|loaded|degraded,
+  None outside ephemeral); text surfaces append `· gpu:`; `embedProvider`
+  keeps its P10 meaning. `auto`/`cpu`/`cuda` unchanged. Tests:
+  `test_embed_ephemeral.py` (16).
+
 - **Plugin bridge: no console window on Windows**: the plugin's one and only
   `spawn` (index.ts, the per-directory `semantic_memory.bridge` interpreter)
   passed `{cwd, env}` only; Windows allocates a console window for a spawned
