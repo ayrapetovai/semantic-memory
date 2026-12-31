@@ -1041,8 +1041,9 @@ Measurements grounding the design (RTX 5070 Ti + onnxruntime-gpu 1.32,
 6. Vectors stay device-independent (P10 invariant): the ephemeral switch does
    not touch the model stamp and does not reset the index.
 7. Live acceptance on Qwen3 (nvidia-smi before/during/after a tg-cli window +
-   run timings): pending owner VRAM headroom (~3 GiB free needed at the time
-   of writing); the mechanism itself is proven on the MiniLM proxy.
+   run timings): deferred by owner decision 2026-12-31 — the card had ~0.9 GiB
+   free (Qwen3 weights alone are ~2.1 GiB); the mechanism stands proven by the
+   E2E probes below. Re-run when ~3 GiB of VRAM is free.
 
 ### Non-goals (deferred)
 
@@ -1070,8 +1071,34 @@ Measurements grounding the design (RTX 5070 Ti + onnxruntime-gpu 1.32,
   threshold gating both sides, sticky degrade (both failure shapes),
   fake-hook bypass, mode normalization, stats keys, codeindex integration
   (over/under threshold).
-- Live acceptance on Qwen3: owner's step (nvidia-smi deltas + tg-cli
-  timings), once ~3 GiB of VRAM is free.
+- E2E probes 2026-12-31 (real stack, tg-cli root, throwaway DBs):
+  - below threshold (1 text < 32): the run stayed on the Qwen3 CPU master
+    (build 2.7 s), VRAM flat for the whole phase — criterion 3 proven.
+  - forced window under VRAM starvation (~0.9 GiB free): the session built
+    (+~0.5 GiB sampled), served the embed, the outermost close dropped it
+    and usage returned to baseline; the run completed (coverage 1/1). ORT
+    scattered nodes to CPU itself, so the sticky degrade did not fire —
+    providers[0] stayed CUDA; the run survived anyway.
+  - MiniLM lifecycle on the exception path: session built (+360 MiB), the
+    first Run died mid-inference (Attention node needs cuDNN, absent in the
+    venv), the window still dropped the session and returned VRAM.
+
+### Execution notes
+
+- 2026-12-31, owner decision: accept the evidence above and defer the full
+  Qwen3 window acceptance (a healthy window needs ~3 GiB free; the card had
+  ~0.9 GiB). Re-run when VRAM frees: nvidia-smi before/during/after on
+  tg-cli + full-vs-small run timings.
+- Follow-up candidates, not approved: (1) embed() does not guard m.embed —
+  a mid-run ORT failure kills the whole indexing run (CLI traceback; the
+  MCP P11 worker records index_error); pre-P15 shape, options: catch →
+  None + warning, or degrade. (2) MiniLM needs cuDNN on GPU (venv carries
+  the [cuda] extra only); production Qwen3 does not — no action unless
+  MiniLM GPU is wanted. (3) gpu_status "loaded" means the EP initialized;
+  actual device residency depends on free VRAM (ORT node scattering).
+- Pending owner decision: add SEMANTIC_MEMORY_EMBED_DEVICE=ephemeral to the
+  MCP config (the opencode.jsonc semantic-memory block carries command only)
+  so the resting server stops holding the model; restart required.
 
 ## Deferred register (carried over)
 
