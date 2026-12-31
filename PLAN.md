@@ -1173,9 +1173,17 @@ or new file, suggest index); row without symbols → "indexed, no symbols
 
 ### Status
 
-Bug recorded 2026-12-31; fix NOT implemented — option choice pending owner
-decision. No reindex helps: the rows are written as designed; the design is
-what misses the file-level text.
+Bug recorded 2026-12-31; option (a) owner-approved the same day and
+implemented (`d7ad5e2`): the preamble module symbol (slot 0, markdown
+skipped), the honest outline on both surfaces with `not_indexed_reason`, and
+the `PARSER_GEN` bump to 4 — existing indexes re-parse on the next full run.
+Tests: `tests/test_preamble_symbol.py` (7) plus the three existing suites
+updated with the new symbol (370 pass, ruff clean). E2E on tg-cli:
+`outline tg_cli/agentd_ops.py` shows the module entry; a literal FTS query
+for its docstring phrase hits it first. An existing root only gains preamble
+symbols after a reindex: tg-cli's `agentd_ops.py` and `harness.py` were
+re-indexed 2026-12-31 as the acceptance check; the full re-index (~180
+files, CPU or the ephemeral GPU window) is pending the owner's call.
 
 ## Deferred register (carried over)
 
