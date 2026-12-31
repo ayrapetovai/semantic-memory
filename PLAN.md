@@ -1105,6 +1105,78 @@ Measurements grounding the design (RTX 5070 Ti + onnxruntime-gpu 1.32,
   OpenAI-compatible embeddings backend (P16 candidate) stays deferred
   until an endpoint exists.
 
+## BUG — Zero-symbol files: outline misreport + code-search blind spot (found 2026-12-31 — fix pending owner decision)
+
+### Purpose and provenance
+
+Found 2026-12-31 while mapping tg-cli's data flows: `outline tg_cli/agentd_ops.py`
+and `outline tg_cli/harness.py` answered "file not indexed" although both files
+exist and are in the index, and `code --fast` never surfaced their docstrings
+(literal queries for docstring text missed both files). Both are pure re-export
+facades (imports + `__all__`, zero definitions); `tg_cli/harness_prompts.py`
+(291 lines of prompt constants) is symbol-less the same way.
+
+### Diagnosis (verified against the tg-cli index DB)
+
+The index DB (`31f6546fe2d21d4a.db`, root tg-cli, 183 files, indexed
+2026-12-31) says:
+
+- `file` rows DO exist for both facades (summary "python: no symbols",
+  imports, line counts) — the P9 zero-symbol flush (`e929af0`) works; the
+  index is fresh. The initial "the indexer skips these files" reading was
+  wrong; the defect is narrower and sharper.
+- **Defect A — false "not indexed".** `outline` (cli.py:329-334) and
+  `file_outline` (mcp_server.py:859-866) query `sym WHERE file = ?` first and
+  report "not indexed" on zero rows. A symbol-less file IS indexed; the tool
+  lies, and the lie sends the caller to raw-read the file and distrust the
+  index (exactly what happened in the tg-cli session: two verification detours).
+- **Defect B — symbol-less content is unsearchable.** `_write_parsed_file`
+  (codeindex.py:341-395) writes sym/sym_fts/sym_vec rows per symbol only and
+  `search_symbols` (search.py:699, sym_fts at :781) reads sym_fts/sym_vec only,
+  so a file without definitions has no searchable text at all: facades and
+  constants-only modules are black holes for `code` (FTS + vector). The same
+  root causes a wider gap: the Python parser emits only FunctionDef/ClassDef
+  symbols (`_parse_python`), so the module docstring + preamble of EVERY file
+  never reaches sym_fts/sym_vec — only `text_search` (live walk) can reach
+  them, and the `code` miss hint ("use rg --hidden") does not say so.
+- **Minor C — polish.** `summarize()` (codeindex.py:301-327) takes the
+  `-*- coding: utf-8 -*-` line as the summary head (visible in harness.py's
+  file row); `stats` has no "files without symbols" counter, so the blind
+  spot is invisible at a glance.
+
+### Fix options
+
+Every option ships the Defect A fix first (independent, small): check `file`
+before `sym` — no row → "not indexed" + reason (extension/size/coverage glob
+or new file, suggest index); row without symbols → "indexed, no symbols
+(N lines)" + summary/imports, exit 0.
+
+- **(a) Preamble pseudo-symbol (recommended).** One synthesized symbol per
+  file, kind="module", name/qual = the root-relative path, spanning line 1 to
+  the first symbol's start − 1 (the whole file when there are no symbols):
+  module docstring + header comments + imports + `__all__` head, body capped
+  at MAX_BODY_CHARS. It goes through the existing embed/FTS path unchanged
+  (embed_text/fts_text work as-is) and takes symbol slot 0 — ids are rebuilt
+  per file on every reindex (purge + rewrite in `_write_parsed_file`), the
+  MAX edge becomes `symbols[:MAX_SYMBOLS_PER_FILE - 1]`. Closes both the
+  facade black hole and the module-docstring gap with one mechanism; the
+  "(module)" qual convention already exists for module-level calls
+  (codeindex.py:373-381). Cost: +1 sym row per file (~183 for tg-cli —
+  negligible), stats counts shift by the same amount; `symbol`/`dupes` see
+  module entries (path-unique names — no false dupes).
+- **(b) File-level FTS row** (file text beside symbol text, UNION in
+  search_symbols): keeps symbols pure but adds schema + search surface.
+- **(c) Pseudo-symbol for zero-symbol files only**: smaller blast radius; the
+  module-docstring gap for files WITH symbols stays.
+- **(d) Hint only**: the `code` miss hint points at text_search for literal
+  content — cheapest, the index gap stays.
+
+### Status
+
+Bug recorded 2026-12-31; fix NOT implemented — option choice pending owner
+decision. No reindex helps: the rows are written as designed; the design is
+what misses the file-level text.
+
 ## Deferred register (carried over)
 
 Live proposals, deferred by decision — not outstanding work:
