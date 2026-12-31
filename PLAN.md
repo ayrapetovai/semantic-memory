@@ -1182,8 +1182,15 @@ updated with the new symbol (370 pass, ruff clean). E2E on tg-cli:
 `outline tg_cli/agentd_ops.py` shows the module entry; a literal FTS query
 for its docstring phrase hits it first. An existing root only gains preamble
 symbols after a reindex: tg-cli's `agentd_ops.py` and `harness.py` were
-re-indexed 2026-12-31 as the acceptance check; the full re-index (~180
-files, CPU or the ephemeral GPU window) is pending the owner's call.
+re-indexed 2026-12-31 as the acceptance check; the full re-index ran the
+same day on owner's call: 183
+files / 3647 symbols, `parser_gen=4-ts` stamped, all 176 python files carry
+the preamble module symbol (7 markdown files skipped by design), vectors
+3647/3647 on CUDAExecutionProvider. Run started with ~850 MiB free VRAM:
+ORT scattered a few nodes to CPU (the usual non-minimal-build warning),
+the run completed and the window returned VRAM (≈4 GiB free afterwards) —
+effectively the P15 full-window acceptance under starvation, deferred until
+now by owner decision.
 
 ## Deferred register (carried over)
 
