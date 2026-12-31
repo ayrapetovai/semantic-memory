@@ -738,3 +738,56 @@ Gates at run time: `ruff check .` clean; 335 unit tests OK;
 recall/precision/MRR 1.0/1.0/1.0 (noise@k 0.435, reported), decisions
 1.0/1.0 (MRR 0.833), code 1.0/1.0 (MRR 0.972), warm recall p95 0.0224 s —
 all green. P8–P12 complete; F6 patched the same day — no open threads.
+
+### 2026-12-31 — Ad-hoc real-task evaluation: tg-cli identifier-discipline question (grep-first observation)
+
+Not a Mode B rubric run — an owner-requested evaluation of one real harness
+question: tg-cli (`D:\Code\probe\tg-cli`) — are `chat_id`/`message_id` and
+other identifiers strings everywhere, or are some numbers? The connected MCP
+is rooted at this repo, so the engine ran through the CLI `--root`:
+index refresh (GPU per owner instruction — `cuda`, 8 files/399 symbols, ORT
+node-scatter under basalt's VRAM pressure, run completed) → 11 FTS queries
+(`--fast`, `-k 6–8`: `chat_id str/int`, `message_id str/int`, `peer_id`,
+`user_id`, `isinstance …`, a convert-prose query) → verification greps and
+reads. The owner then asked for an honest comparison: would plain ripgrep
+have been easier / cheaper / faster / more exhaustive?
+
+Findings:
+
+- **The decisive evidence came from grep+read, not from the queries**: the
+  governing convention is a docstring — `_id_str` (agentd_updates.py:73,
+  "решение владельца 2026-12-19: все ID … строковые значения; приведение
+  один раз на границе") — found via a grep for the update-dict construction;
+  the schemas (`chats.chat_id TEXT`, `sessions.chat_id TEXT`,
+  `chat_history.chat_id TEXT` + `message_id INTEGER`) via one `CREATE TABLE`
+  grep; the conversion census (`int(message_id)`/`str(chat_id)` sites) via
+  one regex (40 matches, truncated at the limit).
+- **What semantic-memory did contribute**: (a) the design registry —
+  PROPOSALS.md sections п107/п170/п171 surfaced from the `peer_id` query
+  (P8's markdown index makes decision registries searchable by section
+  title; п171's title alone told the synthetic-chat_id-0 story); (b) a
+  curated entry-point map with line ranges (`_chat_id_arg`, `_fwd_peer_id`,
+  `UserApi._peer`, `ChatHistoryStore.record/has`) — curation raw grep lacks.
+- **The four axes, honestly**: simpler without semantic-memory — yes,
+  literal-discipline questions are grep territory; tokens — ~1.5–2× the
+  grep path (11 verbose query outputs; scores 0.012–0.016 — bm25
+  token-co-occurrence is a weak signal for this class); speed — grep-first
+  wins (~30–60 s vs ~1.5–2.5 min incl. refresh; a cold repo would add a full
+  index build to semantic-memory's side); exhaustiveness — grep enumerates,
+  FTS top-k slices, and the symbol index does not track variables/params at
+  all, so "all sites" questions are text_search/ripgrep territory. The CLI
+  has no text_search (MCP-only, and MCP is rooted elsewhere) — a real gap
+  for this query class.
+- **Not exhaustive with semantic-memory alone**: `_id_str` was found by
+  grep; top-k truncates; FTS requires token co-occurrence in the same
+  symbol's indexed text. The final answer was a combination: semantic-memory
+  (territory + design context) → grep (exhaustive lists) → read (sources).
+- **Consistent with the project's own measurements** (memory: literal
+  questions 10/12 for both tools, paraphrased 4/5 vs 0/5): literal-
+  discipline question → grep-first; semantic-memory = discovery + design
+  registry. Its value concentrates where the question is paraphrased, the
+  repo is unfamiliar, or the design registry matters.
+- Side notes: P15 ephemeral was live in the MCP server during the session
+  (`embedMode: ephemeral`, `gpu: idle`; the repo's own full re-index — 85
+  files/1177 symbols — ran inside a VRAM window). tg-cli's index was 7
+  files stale before the refresh; the freshness machinery surfaced it.
