@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Daemon VRAM hygiene (`EMBED_DAEMON_IDLE_SECONDS`, P18)**: the daemon
+  now exits 20 seconds after the last embedded request even with live
+  leases (owner workflow: coding and ComfyUI share the same 4060 Ti),
+  and only index-creation calls may spawn a missing daemon — query-side
+  searches pass `spawn=False` and degrade to text-only while the daemon
+  is down. `<0` disables the traffic timer. Same-day follow-up: the
+  plugin bridge rides the daemon too (`SEMANTIC_MEMORY_EMBED_DEVICE=daemon`
+  in the plugin spawn env) — its local ~3.2 GiB CUDA copy is gone;
+  lands on the next opencode restart (plugins load at startup). Tests:
+  +6 (425 passed), ruff clean, plugin node-tests green.
+  Owner-directed 2027-01-02.
+
 - **Shared embedding daemon (`SEMANTIC_MEMORY_EMBED_DEVICE=daemon`, P17)**:
   N MCP servers used to mean N in-process model copies — each session's
   server built its own Qwen3-0.6B session (~3.2 GiB of VRAM each on the

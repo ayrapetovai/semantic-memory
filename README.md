@@ -161,6 +161,12 @@ lifecycle the owner chose: it dies with its last user, and the next
 embed respawns it (~3–5 s with a warm model cache). The grace knob
 `SEMANTIC_MEMORY_EMBED_DAEMON_IDLE_MINUTES` overrides: >0 delays the
 exit by that many minutes, <0 = never. Exiting returns the VRAM.
+P18 adds two hygiene rules on top (owner, 2027-01-02): the daemon also
+exits `SEMANTIC_MEMORY_EMBED_DAEMON_IDLE_SECONDS` (default 20) seconds
+after the last embedded request even with live leases — the card comes
+back between work bursts — and only index-creation calls may spawn a
+missing daemon: query-side searches pass `spawn=False` and fall back to
+the text-only path while the daemon is down.
 There is no in-process fallback: a daemon
 that cannot start fails the embed (the existing text-only contract)
 instead of building a RAM copy. `stats` reports the daemon state

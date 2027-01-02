@@ -70,6 +70,7 @@ class DaemonTestBase(unittest.TestCase):
                 "SEMANTIC_MEMORY_EMBED_FAKE",
                 "SEMANTIC_MEMORY_EMBED_DAEMON_DIR",
                 "SEMANTIC_MEMORY_EMBED_DAEMON_IDLE_MINUTES",
+                "SEMANTIC_MEMORY_EMBED_DAEMON_IDLE_SECONDS",
                 "SEMANTIC_MEMORY_EMBED_DAEMON_SPAWN_TIMEOUT",
                 "XDG_CACHE_HOME")
 
@@ -110,6 +111,8 @@ class DaemonTestBase(unittest.TestCase):
         kw.setdefault("provider", "StubExecutionProvider")
         kw.setdefault("state_dir", self.tmp)
         kw.setdefault("idle_minutes", -1)  # never: tests poll after close
+        kw.setdefault("idle_seconds", -1)  # P18 traffic timer off unless a
+        # test opts in — the suite must stay deterministic
         srv = embed_daemon.DaemonServer(**kw)
         info = srv.start()
         self._servers.append(srv)
@@ -216,6 +219,35 @@ class DaemonProtocolTest(DaemonTestBase):
         c.embed(["x"])
         c.close()
         time.sleep(0.3)  # room for a (wrong) immediate exit to happen
+        self.assertFalse(srv._stopping.is_set())
+        self.assertIsNotNone(embed_daemon._read_state(self.tmp))
+
+    def test_traffic_idle_exits_after_last_embed(self):
+        # P18: the traffic timer fires even with a live lease — the card
+        # comes back between work bursts; the next index op respawns
+        srv, info = self._server(idle_seconds=0.3)
+        c = embed_daemon.DaemonClient(state_dir=self.tmp)
+        c.ensure()
+        c.embed(["x"])
+        self.assertTrue(srv._stopping.wait(5))
+        self.assertIsNone(embed_daemon._read_state(self.tmp))
+
+    def test_traffic_idle_reset_by_new_embed(self):
+        srv, info = self._server(idle_seconds=0.6)
+        c = embed_daemon.DaemonClient(state_dir=self.tmp)
+        c.ensure()
+        c.embed(["x"])
+        time.sleep(0.3)
+        c.embed(["y"])  # resets the timer past the first deadline
+        self.assertFalse(srv._stopping.is_set())
+        self.assertTrue(srv._stopping.wait(5))
+
+    def test_traffic_idle_negative_disables(self):
+        srv, info = self._server(idle_seconds=-1)
+        c = embed_daemon.DaemonClient(state_dir=self.tmp)
+        c.ensure()
+        c.embed(["x"])
+        time.sleep(0.3)
         self.assertFalse(srv._stopping.is_set())
         self.assertIsNotNone(embed_daemon._read_state(self.tmp))
 
@@ -333,6 +365,42 @@ class DaemonSpawnTest(DaemonTestBase):
             c.close()
 
 
+class DaemonSpawnPolicyTest(DaemonTestBase):
+    """P18: only index-creation calls may spawn a missing daemon."""
+
+    def setUp(self):
+        super().setUp()
+        os.environ["SEMANTIC_MEMORY_EMBED_DEVICE"] = "daemon"
+        self._saved_spawn = embed_daemon._spawn_process
+        self.spawned = {"hit": False}
+
+        def _guard(state_dir):
+            self.spawned["hit"] = True
+            raise embed_daemon.DaemonError("spawn guarded by the test")
+
+        embed_daemon._spawn_process = _guard
+
+    def tearDown(self):
+        embed_daemon._spawn_process = self._saved_spawn
+        super().tearDown()
+
+    def test_query_side_embed_does_not_spawn(self):
+        self.assertIsNone(embed.embed(["x"], spawn=False))
+        self.assertFalse(self.spawned["hit"])
+        self.assertIsNone(embed_daemon._read_state(self.tmp))
+
+    def test_index_side_embed_may_spawn(self):
+        self.assertIsNone(embed.embed(["x"]))  # degrades via the guard
+        self.assertTrue(self.spawned["hit"])
+
+    def test_client_embed_without_spawn_raises(self):
+        c = embed_daemon.DaemonClient(state_dir=self.tmp)
+        with self.assertRaises(embed_daemon.DaemonError):
+            c.embed(["x"], allow_spawn=False)
+        self.assertFalse(self.spawned["hit"])
+        self.assertIsNone(embed_daemon._read_state(self.tmp))
+
+
 class DaemonWiringTest(DaemonTestBase):
     def setUp(self):
         super().setUp()
@@ -389,7 +457,7 @@ class DaemonWiringTest(DaemonTestBase):
         # raise through search/MCP — embed() returns None instead
         saved = embed_daemon.DaemonClient.embed
 
-        def _boom(self, texts, batch_size=None):
+        def _boom(self, texts, batch_size=None, allow_spawn=True):
             raise embed_daemon.DaemonError("daemon connection lost: probe")
 
         embed_daemon.DaemonClient.embed = _boom

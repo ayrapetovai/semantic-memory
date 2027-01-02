@@ -171,7 +171,15 @@ export default Plugin.define({
       // in another project the package is not next to cwd, so PYTHONPATH points at the repository
       const python = pickPython(dir, options.python)
       const root = packageRoot(python)
-      const env = root ? { ...process.env, PYTHONPATH: root } : process.env
+      // P18: the bridge rides the shared daemon instead of building its own
+      // CUDA session (~3.2 GiB of VRAM on the pinned card); the pin rides
+      // along in process.env like every other variable, so the daemon state
+      // key matches the daemons the MCP servers use.
+      const env = {
+        ...process.env,
+        ...(root ? { PYTHONPATH: root } : {}),
+        SEMANTIC_MEMORY_EMBED_DEVICE: "daemon",
+      }
       log("bridge python:", python, "for:", dir, "options:", JSON.stringify(options))
       if (instanceDir && instanceDir !== dir) log("plugin instance dir differs:", instanceDir)
       // windowsHide: without it Windows allocates a console window for the

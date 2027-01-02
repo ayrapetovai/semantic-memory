@@ -398,7 +398,7 @@ def _rank(con, table, query, limit, where=None, args=None, min_sim=None):
 
 def _vec(con, table, query, limit, where=None, args=None, min_sim=None,
          return_scores=False):
-    vectors = embed.embed([query[:config.MAX_EMBED_CHARS]])
+    vectors = embed.embed([query[:config.MAX_EMBED_CHARS]], spawn=False)
     if not vectors:
         return []
     scored = _rank(con, table, vectors[0], limit, where, args, min_sim)

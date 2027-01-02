@@ -305,8 +305,13 @@ def gpu_status():
     return "idle"
 
 
-def embed(texts):
-    """Vectors for a list of texts; None when the library is unavailable."""
+def embed(texts, spawn=True):
+    """Vectors for a list of texts; None when the library is unavailable.
+
+    spawn=False (P18) tells the daemon client not to start a missing
+    daemon: query-side calls pass it and degrade to the FTS-only path
+    while the daemon is down; index-creation calls keep the default.
+    """
     if not texts:
         return []
     if fake_enabled():
@@ -316,11 +321,12 @@ def embed(texts):
         m = _active()
     except Exception:
         return None
+    kw = {"allow_spawn": spawn} if mode() == "daemon" else {}
     out = []
     step = 32
     try:
         for i in range(0, len(texts), step):
-            out.extend(m.embed(texts[i:i + step], batch_size=step))
+            out.extend(m.embed(texts[i:i + step], batch_size=step, **kw))
     except Exception:
         # P17 owner contract: an embedding failure degrades to None (FTS
         # fallback; stats surface the daemon status), never raises through

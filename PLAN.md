@@ -1359,6 +1359,51 @@ bookkeeping, idle exit. opencode's only role is the config value.
   firing proves the unlink completed) — race-free whatever the
   load. Green after: file ×3 + gate 419 + ruff.
 
+## P18 — VRAM hygiene: traffic-idle daemon + spawn only by index creation (planned 2027-01-02, implemented 2027-01-02; owner-approved)
+
+Owner workflow: coding on opencode/semantic-memory, then drawing in
+ComfyUI — both on the same RTX 4060 Ti (8 GiB). P17 left the daemon
+alive for the life of the sessions (leases), so the card stayed
+occupied between work bursts. The owner chose two rules (2027-01-02):
+
+1. **Traffic-idle exit.** The daemon exits `EMBED_DAEMON_IDLE_SECONDS`
+   (default 20; `<0` disables) after the last *embedded request* even
+   with live leases — between bursts the card comes back. The
+   lease-based policy (`EMBED_DAEMON_IDLE_MINUTES`) is unchanged.
+2. **Spawn policy.** Only index-creation calls may start a missing
+   daemon: `codeindex.index_paths` and the `facts` rebuild/add paths
+   keep the default `embed(texts)`; query-side calls (`search._vec`,
+   used by facts/symbol/code search) pass `spawn=False` and degrade to
+   the text-only (FTS) path while the daemon is down — a search must
+   not pay the spawn cost or hold VRAM. A connected-but-idle daemon is
+   still ridden for free.
+
+Respawn on the next index operation is the existing contract (state
+file + lock single-flight + the within-one-call retry); a query-side
+`ensure(allow_spawn=False)` raises DaemonError when the daemon is
+missing and embed()'s contract turns it into None.
+
+### Non-goals (deferred)
+
+- The plugin bridge now rides the daemon too (same-day follow-up): the
+  plugin spawn env gains `SEMANTIC_MEMORY_EMBED_DEVICE=daemon` (the
+  device pin rides along in process.env like every other variable, so
+  the state key matches the MCP daemons) — the bridge's local CUDA copy
+  (~3.2 GiB) is gone. The registry's idle reap (default 10 min,
+  `SEMANTIC_MEMORY_IDLE_MS`) now only avoids accumulating Python
+  processes. Plugins load at startup, so the change lands on the next
+  opencode restart.
+- No per-call lease release: a spawn per embed is 3–5 s, worse than a
+  lease.
+
+### Gates and verification
+
+- pytest: 425 passed (419 + 6 new); ruff clean.
+- Unit-pinned: traffic-idle exit with a live lease, reset by a new
+  embed, `<0` disables; spawn-policy guard (query embed never reaches
+  the spawn path, index embed does; client embed with
+  allow_spawn=False raises when the daemon is absent).
+
 ## Deferred register (carried over)
 
 Live proposals, deferred by decision — not outstanding work:

@@ -24,10 +24,17 @@ daemon tied to them would die mid-use:
   respawned on the next embed. config.EMBED_DAEMON_IDLE_MINUTES is the
   grace: >0 delays the exit by that many minutes, <0 = never. Exiting
   returns the VRAM to the card.
-- A dead daemon is respawned on the next embed. Spawn failure surfaces
-  through the existing embed() contract (None) plus the stats daemon
-  status — there is no in-process fallback: daemon mode never builds a
-  RAM copy.
+- P18, two VRAM-hygiene rules the owner chose on 2027-01-02. Traffic
+  idle: the daemon exits EMBED_DAEMON_IDLE_SECONDS (default 20) after
+  the last embedded request even with live leases — the card comes back
+  between work bursts (the owner's Comfy workflow). Spawn policy: only
+  index-creation calls may spawn a missing daemon; query-side calls
+  (search) pass allow_spawn=False and degrade to the FTS-only path while
+  the daemon is down.
+- A dead daemon is respawned on the next allowed embed. Spawn failure
+  surfaces through the existing embed() contract (None) plus the stats
+  daemon status — there is no in-process fallback: daemon mode never
+  builds a RAM copy.
 
 Protocol (NDJSON over 127.0.0.1 TCP, one JSON object per line):
 
@@ -207,8 +214,12 @@ class DaemonClient:
 
     # -- connection management --
 
-    def ensure(self):
-        """A live connection: reuse it, reconnect from state, or spawn."""
+    def ensure(self, allow_spawn=True):
+        """A live connection: reuse it, reconnect from state, or spawn.
+
+        allow_spawn=False is the P18 spawn policy: query-side calls may
+        connect to a running daemon but never start a missing one.
+        """
         with self._lock:
             if self._file is not None:
                 return self
@@ -219,6 +230,10 @@ class DaemonClient:
                     return self
                 except (OSError, DaemonError) as exc:
                     self._last_error = str(exc)
+            if not allow_spawn:
+                raise DaemonError(
+                    "embed daemon is not running; this call may not spawn "
+                    "it (only index operations do)")
             self._spawn_and_wait()
             return self
 
@@ -337,14 +352,17 @@ class DaemonClient:
 
     # -- RPC --
 
-    def embed(self, texts, batch_size=None):
+    def embed(self, texts, batch_size=None, allow_spawn=True):
         """Vectors for texts. batch_size is accepted for interface parity
-        with fastembed models and ignored — the daemon batches internally."""
+        with fastembed models and ignored — the daemon batches internally.
+        allow_spawn=False (P18): connect to a running daemon only, never
+        start a missing one; the call then raises DaemonError and the
+        embed() contract degrades it to None."""
         texts = list(texts)
         with self._lock:
             resp = None
             for attempt in (0, 1):
-                self.ensure()
+                self.ensure(allow_spawn=allow_spawn)
                 self._rpc_id += 1
                 try:
                     resp = self._rpc(self._file,
@@ -549,12 +567,16 @@ class DaemonServer:
     """The daemon's serving side; in-process (tests) or through serve()."""
 
     def __init__(self, model=None, provider=None, state_dir=None,
-                 idle_minutes=None, token=None, model_name=None):
+                 idle_minutes=None, idle_seconds=None, token=None,
+                 model_name=None):
         self._dir = state_dir or daemon_dir()
         self._model = model
         self._provider = provider
         self._idle = (config.EMBED_DAEMON_IDLE_MINUTES
                       if idle_minutes is None else idle_minutes)
+        self._idle_secs = (config.EMBED_DAEMON_IDLE_SECONDS
+                           if idle_seconds is None else idle_seconds)
+        self._last_embed = time.monotonic()
         self._token = token or secrets.token_hex(16)
         self._model_name = model_name or config.MODEL_NAME
         self._state_lock = threading.Lock()
@@ -587,12 +609,15 @@ class DaemonServer:
                      "model": self._model_name, "dim": dim,
                      "provider": self._provider, "device": device}
         _write_state(self.info, self._dir)
+        self._last_embed = time.monotonic()
         _log(self._dir,
              "daemon up: pid %d port %d model %s provider %s device %s "
-             "dim %d idle %s min"
+             "dim %d idle %s min traffic %s s"
              % (self.info["pid"], self.info["port"], self._model_name,
-                self._provider, device, dim, self._idle))
+                self._provider, device, dim, self._idle, self._idle_secs))
         threading.Thread(target=self._accept_loop, daemon=True).start()
+        if self._idle_secs >= 0:
+            threading.Thread(target=self._traffic_watch, daemon=True).start()
         return self.info
 
     def stop(self):
@@ -637,6 +662,7 @@ class DaemonServer:
         resp.pop("token", None)
         resp["leases"] = leases
         resp["idle_minutes"] = self._idle
+        resp["idle_seconds"] = self._idle_secs
         return resp
 
     def _handle(self, conn):
@@ -722,6 +748,7 @@ class DaemonServer:
         try:
             with self._model_lock:
                 vecs = self._model.embed(texts, batch_size=32)
+            self._last_embed = time.monotonic()
         except Exception as exc:
             _log(self._dir, "embed error: %s: %s" % (type(exc).__name__, exc))
             self._send(f, {"ok": False, "id": req.get("id"),
@@ -765,6 +792,17 @@ class DaemonServer:
         if self._idle_cancel.wait(self._idle * 60):
             return
         self._exit_if_idle()
+
+    def _traffic_watch(self):
+        # P18: exit this many seconds after the last embedded request even
+        # with live leases — the card belongs to whoever needs it (the
+        # owner's Comfy workflow); the next index operation respawns us.
+        while not self._stopping.wait(0.5):
+            if time.monotonic() - self._last_embed >= self._idle_secs:
+                _log(self._dir, "daemon idle exit: no embed traffic for %s s"
+                                % self._idle_secs)
+                self.stop()
+                return
 
 
 def serve():

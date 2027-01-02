@@ -136,6 +136,12 @@ VRAM_WINDOW_MIN_TEXTS = int(os.environ.get("SEMANTIC_MEMORY_VRAM_MIN_TEXTS", "32
 EMBED_DAEMON_DIR = os.environ.get("SEMANTIC_MEMORY_EMBED_DAEMON_DIR")
 EMBED_DAEMON_IDLE_MINUTES = float(
     os.environ.get("SEMANTIC_MEMORY_EMBED_DAEMON_IDLE_MINUTES", "0"))
+# P18: traffic-idle exit — the daemon shuts down this many seconds after
+# the last embedded request even with live leases (owner decision
+# 2027-01-02: the card comes back between work bursts; index operations
+# respawn it on demand). <0 disables the timer.
+EMBED_DAEMON_IDLE_SECONDS = float(
+    os.environ.get("SEMANTIC_MEMORY_EMBED_DAEMON_IDLE_SECONDS", "20"))
 EMBED_DAEMON_SPAWN_TIMEOUT = float(
     os.environ.get("SEMANTIC_MEMORY_EMBED_DAEMON_SPAWN_TIMEOUT", "120"))
 # A symbol miss may inspect files the index has not seen (or has since changed),
