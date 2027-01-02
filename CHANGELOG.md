@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Pinned CUDA device for embeddings (`SEMANTIC_MEMORY_EMBED_CUDA_DEVICE`)**:
+  a multi-GPU box can point every CUDA embedding session at one card — the
+  `cuda` master, `auto`'s detected one and the ephemeral window's — with the
+  0-based index nvidia-smi lists devices in; fastembed forwards it to
+  onnxruntime as the CUDAExecutionProvider `device_id` option. Unset keeps
+  fastembed's default (device 0), so single-GPU machines are unaffected; the
+  `cpu`/`ephemeral` at-rest masters never touch CUDA, there the index only
+  reaches the window. `auto` with the index set keeps its degrade-to-CPU
+  shape — the index is simply unused when the EP cannot load. Owner-directed
+  2027-01-02 (second-GPU setup: the embedding stack rides the quiet RTX
+  4060 Ti while GPU 0 stays the game server's). Verified live: the ephemeral
+  window's Qwen3-0.6B session landed on device 1 (nvidia-smi: +3.2 GiB and
+  100% util there, GPU 0 untouched; 64 texts in 2.1 s; VRAM back to ~110 MiB
+  of idle-context residual 1.2 s after the window closed). Tests:
+  `test_embed_device.py` (+5), `test_embed_ephemeral.py` (+1).
+
 - **Preamble (module) symbol + honest outline for symbol-less files**: every
   indexed file now carries one synthesized `kind="module"` symbol spanning its
   preamble — module docstring, header comments, imports, `__all__`, or the

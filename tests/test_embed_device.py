@@ -43,8 +43,12 @@ class EmbedDeviceTest(unittest.TestCase):
     def setUp(self):
         self._saved_model = embed._model
         self._saved_device = os.environ.get("SEMANTIC_MEMORY_EMBED_DEVICE")
+        self._saved_cuda_device = os.environ.get("SEMANTIC_MEMORY_EMBED_CUDA_DEVICE")
         self._saved_fastembed = sys.modules.get("fastembed")
         embed._model = None
+        # hermetic: the pinned-index tests set it explicitly; an ambient
+        # value (a real deployment may export one) must not leak in
+        os.environ.pop("SEMANTIC_MEMORY_EMBED_CUDA_DEVICE", None)
 
     def tearDown(self):
         embed._model = self._saved_model
@@ -52,6 +56,10 @@ class EmbedDeviceTest(unittest.TestCase):
             os.environ.pop("SEMANTIC_MEMORY_EMBED_DEVICE", None)
         else:
             os.environ["SEMANTIC_MEMORY_EMBED_DEVICE"] = self._saved_device
+        if self._saved_cuda_device is None:
+            os.environ.pop("SEMANTIC_MEMORY_EMBED_CUDA_DEVICE", None)
+        else:
+            os.environ["SEMANTIC_MEMORY_EMBED_CUDA_DEVICE"] = self._saved_cuda_device
         if self._saved_fastembed is None:
             sys.modules.pop("fastembed", None)
         else:
@@ -85,6 +93,40 @@ class EmbedDeviceTest(unittest.TestCase):
         captured = self._use("cuda")
         embed.model()
         self.assertEqual({"cuda": True}, captured)
+
+    def test_cuda_device_pins_the_index(self):
+        os.environ["SEMANTIC_MEMORY_EMBED_CUDA_DEVICE"] = "1"
+        captured = self._use("cuda")
+        embed.model()
+        self.assertEqual({"cuda": True, "device_id": 1}, captured)
+
+    def test_auto_device_passes_only_the_index(self):
+        # auto keeps its Device.AUTO shape; the pinned index rides along as
+        # the only kwarg (fastembed ignores it when the EP cannot load)
+        os.environ["SEMANTIC_MEMORY_EMBED_CUDA_DEVICE"] = " 1 "
+        captured = self._use("auto")
+        embed.model()
+        self.assertEqual({"device_id": 1}, captured)
+
+    def test_cpu_masters_ignore_the_pinned_device(self):
+        os.environ["SEMANTIC_MEMORY_EMBED_CUDA_DEVICE"] = "1"
+        captured = self._use("cpu")
+        embed.model()
+        self.assertEqual({"providers": ["CPUExecutionProvider"]}, captured)
+
+    def test_bad_pinned_device_raises(self):
+        for bad in ("one", "-1", "1.5"):
+            os.environ["SEMANTIC_MEMORY_EMBED_CUDA_DEVICE"] = bad
+            self._use("auto")
+            embed._model = None
+            with self.assertRaises(ValueError):
+                embed.model()
+
+    def test_blank_pinned_device_counts_as_unset(self):
+        os.environ["SEMANTIC_MEMORY_EMBED_CUDA_DEVICE"] = "  "
+        captured = self._use("auto")
+        embed.model()
+        self.assertEqual({}, captured)
 
     def test_cuda_unavailable_raises_with_install_hint(self):
         self._use("cuda", raise_on=ValueError(

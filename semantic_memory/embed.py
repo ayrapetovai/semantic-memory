@@ -16,6 +16,16 @@ uses — stats surfaces it so "did this index run on the GPU?" has an
 answer. Vectors are device-independent up to fp rounding: the model stamp
 does not change with the device and no index reset happens on a switch.
 
+Which card: SEMANTIC_MEMORY_EMBED_CUDA_DEVICE pins the CUDA device index
+(0-based, the order nvidia-smi lists devices in) of every CUDA session —
+the cuda master, auto's detected one and the ephemeral window's — as the
+CUDAExecutionProvider device_id option. Unset keeps fastembed's default
+(device 0), so single-GPU machines are unaffected; a box whose GPU 0
+belongs to something else (a game server, say) points this at the quiet
+card. auto with the index set keeps its degrade-to-CPU shape — the index
+is simply unused when the EP cannot load; the cpu/ephemeral at-rest
+masters never touch CUDA, there the index only reaches the window.
+
 Ephemeral VRAM window (P15): ephemeral keeps the model in RAM at rest and
 copies it into VRAM only while indexing runs. embed.vram_window() marks such
 a window — codeindex.index_paths opens one around its chunk loop, and only
@@ -66,22 +76,54 @@ def available():
         return False
 
 
+def _cuda_device_id():
+    """The CUDA device index SEMANTIC_MEMORY_EMBED_CUDA_DEVICE pins; None unset.
+
+    fastembed forwards the index to onnxruntime as the CUDAExecutionProvider
+    device_id option — the same 0-based order nvidia-smi lists devices in.
+    Unset keeps fastembed's default (device 0), so single-GPU machines are
+    unaffected by the feature. Blank counts as unset; anything else must be
+    a non-negative integer.
+    """
+    raw = os.environ.get("SEMANTIC_MEMORY_EMBED_CUDA_DEVICE")
+    if raw is None or not raw.strip():
+        return None
+    try:
+        idx = int(raw.strip())
+    except ValueError:
+        raise ValueError(
+            "SEMANTIC_MEMORY_EMBED_CUDA_DEVICE must be an integer device "
+            "index, 0-based (got %r)" % raw)
+    if idx < 0:
+        raise ValueError(
+            "SEMANTIC_MEMORY_EMBED_CUDA_DEVICE must be >= 0 (got %r)" % raw)
+    return idx
+
+
 def _device_kwargs():
     """fastembed constructor kwargs for SEMANTIC_MEMORY_EMBED_DEVICE.
 
     cuda and providers are mutually exclusive in fastembed; auto passes
-    neither (fastembed's Device.AUTO default decides).
+    neither (fastembed's Device.AUTO default decides). A pinned
+    SEMANTIC_MEMORY_EMBED_CUDA_DEVICE rides along: auto keeps its Device.AUTO
+    shape — the index is simply unused when the EP cannot load — and cuda
+    pins it explicitly.
     """
     setting = os.environ.get("SEMANTIC_MEMORY_EMBED_DEVICE", "auto")
     setting = setting.strip().lower()
     if setting == "auto":
-        return {}
+        dev = _cuda_device_id()
+        return {"device_id": dev} if dev is not None else {}
     if setting in ("cpu", "ephemeral"):
         # ephemeral keeps the at-rest master on the CPU (RAM); its CUDA
         # session is built lazily inside vram_window() (_build_gpu_model).
         return {"providers": ["CPUExecutionProvider"]}
     if setting == "cuda":
-        return {"cuda": True}
+        kwargs = {"cuda": True}
+        dev = _cuda_device_id()
+        if dev is not None:
+            kwargs["device_id"] = dev
+        return kwargs
     raise ValueError(
         "SEMANTIC_MEMORY_EMBED_DEVICE must be auto, cpu, cuda or ephemeral "
         "(got %r)" % setting)
@@ -151,8 +193,12 @@ def _build_gpu_model():
     global _gpu_model, _gpu_degraded
     os.environ["FASTEMBED_CACHE_PATH"] = config.MODEL_CACHE
     from fastembed import TextEmbedding
+    kwargs = {"cuda": True}
+    dev = _cuda_device_id()
+    if dev is not None:
+        kwargs["device_id"] = dev
     try:
-        m = TextEmbedding(model_name=config.MODEL_NAME, cuda=True)
+        m = TextEmbedding(model_name=config.MODEL_NAME, **kwargs)
         session = getattr(m.model, "model", m.model)
         providers = session.get_providers()
     except Exception:

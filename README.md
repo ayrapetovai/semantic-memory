@@ -143,6 +143,13 @@ only — see below). `stats`/`index_stats` report the provider actually in use
 rounding: switching devices does not reset the index and does not change the
 model stamp.
 
+`SEMANTIC_MEMORY_EMBED_CUDA_DEVICE` says which card: the 0-based CUDA device
+index (the order `nvidia-smi` lists devices in) that every CUDA session uses
+— the `cuda` master, `auto`'s detected one and the ephemeral window's alike.
+Unset keeps device 0; a box whose GPU 0 belongs to something else (a game
+server, say) points this at the quiet card. `cpu`/`ephemeral` masters never
+touch CUDA, so there the index only reaches the window.
+
 `ephemeral` leaves the VRAM to everything else: the at-rest model is a CPU
 master (~1.8 GB RAM for Qwen3-0.6B), and an indexing run copies it into VRAM
 for the duration of its chunk loop, then drops the session (measured: the

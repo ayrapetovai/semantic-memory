@@ -36,7 +36,8 @@ def _fake_fastembed(cuda_provider="CUDAExecutionProvider", build_fail=False):
     the (cuda, provider) tag of the most recent construction.
     """
     fake = types.ModuleType("fastembed")
-    state = {"builds": 0, "cuda_builds": 0, "last_tag": None}
+    state = {"builds": 0, "cuda_builds": 0, "last_tag": None,
+             "last_cuda_kwargs": None}
 
     class FakeTE:
         def __init__(self, **kwargs):
@@ -48,6 +49,9 @@ def _fake_fastembed(cuda_provider="CUDAExecutionProvider", build_fail=False):
                 raise OSError("cublasLt64_13.dll missing")
             prov = cuda_provider if cuda else "CPUExecutionProvider"
             state["last_tag"] = (cuda, prov)
+            if cuda:
+                state["last_cuda_kwargs"] = {k: v for k, v in kwargs.items()
+                                             if k != "model_name"}
             self.model = types.SimpleNamespace(
                 model=types.SimpleNamespace(
                     get_providers=lambda: [prov]))
@@ -67,12 +71,16 @@ class _EphemeralCase(unittest.TestCase):
         self._saved_gpu = embed._gpu_model
         self._saved_degraded = embed._gpu_degraded
         self._saved_device = os.environ.get("SEMANTIC_MEMORY_EMBED_DEVICE")
+        self._saved_cuda_device = os.environ.get("SEMANTIC_MEMORY_EMBED_CUDA_DEVICE")
         self._saved_fake = os.environ.get("SEMANTIC_MEMORY_EMBED_FAKE")
         self._saved_fastembed = sys.modules.get("fastembed")
         embed._model = None
         embed._gpu_model = None
         embed._gpu_degraded = False
         os.environ.pop("SEMANTIC_MEMORY_EMBED_FAKE", None)
+        # hermetic: the pinned-index test sets it explicitly; an ambient
+        # value (a real deployment may export one) must not leak in
+        os.environ.pop("SEMANTIC_MEMORY_EMBED_CUDA_DEVICE", None)
 
     def tearDown(self):
         embed._model = self._saved_model
@@ -82,6 +90,10 @@ class _EphemeralCase(unittest.TestCase):
             os.environ.pop("SEMANTIC_MEMORY_EMBED_DEVICE", None)
         else:
             os.environ["SEMANTIC_MEMORY_EMBED_DEVICE"] = self._saved_device
+        if self._saved_cuda_device is None:
+            os.environ.pop("SEMANTIC_MEMORY_EMBED_CUDA_DEVICE", None)
+        else:
+            os.environ["SEMANTIC_MEMORY_EMBED_CUDA_DEVICE"] = self._saved_cuda_device
         if self._saved_fake is None:
             os.environ.pop("SEMANTIC_MEMORY_EMBED_FAKE", None)
         else:
@@ -134,6 +146,16 @@ class EphemeralWindowTest(_EphemeralCase):
             self.assertEqual(2, state["cuda_builds"])
         self.assertEqual(2, state["builds"])
         self.assertIsNone(embed._model)
+
+    def test_window_session_rides_the_pinned_device(self):
+        # SEMANTIC_MEMORY_EMBED_CUDA_DEVICE reaches the window's CUDA build
+        # as fastembed's device_id option; the at-rest master stays CPU
+        os.environ["SEMANTIC_MEMORY_EMBED_CUDA_DEVICE"] = "1"
+        state = self._use()
+        with embed.vram_window():
+            embed.embed(["x"])
+        self.assertEqual({"cuda": True, "device_id": 1},
+                         state["last_cuda_kwargs"])
 
     def test_nested_window_drops_on_the_outermost_close(self):
         state = self._use()
