@@ -1212,6 +1212,8 @@ def stats(con, freshness=True, deep=False):
             # indexing right now, or is the model at rest?"
             "embedMode": embed.mode(),
             "embedGpu": embed.gpu_status(),
+            # P17: the shared daemon's state (None outside daemon mode)
+            "embedDaemon": embed.daemon_status(),
             # P11: run observability — the progress dict while a run is live
             # (null when idle or the run died), its elapsed seconds, and the
             # last recorded background-run error (null when none)

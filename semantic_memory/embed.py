@@ -26,6 +26,18 @@ card. auto with the index set keeps its degrade-to-CPU shape — the index
 is simply unused when the EP cannot load; the cpu/ephemeral at-rest
 masters never touch CUDA, there the index only reaches the window.
 
+Shared daemon (P17): SEMANTIC_MEMORY_EMBED_DEVICE=daemon routes every
+embed() through embed_daemon's client instead of an in-process model: one
+detached daemon process owns a single resident session (on the pinned
+card) and all MCP servers of all sessions ride it — N servers no longer
+mean N VRAM copies. The daemon is spawned lazily by the first client,
+discovered through a state file in the cache, authenticated with a token,
+kept alive by client leases and dropped the moment the last one goes —
+EMBED_DAEMON_IDLE_MINUTES is the grace (>0 delays the exit, <0 = never).
+Failures surface through the existing contract (embed() -> None) plus the
+stats daemon status; there is no in-process fallback — daemon mode never
+builds a RAM copy.
+
 Ephemeral VRAM window (P15): ephemeral keeps the model in RAM at rest and
 copies it into VRAM only while indexing runs. embed.vram_window() marks such
 a window — codeindex.index_paths opens one around its chunk loop, and only
@@ -124,9 +136,14 @@ def _device_kwargs():
         if dev is not None:
             kwargs["device_id"] = dev
         return kwargs
+    if setting == "daemon":
+        raise ValueError(
+            "SEMANTIC_MEMORY_EMBED_DEVICE=daemon has no in-process model — "
+            "embed() routes through embed_daemon.client(); use auto/cpu/cuda "
+            "to build one directly")
     raise ValueError(
-        "SEMANTIC_MEMORY_EMBED_DEVICE must be auto, cpu, cuda or ephemeral "
-        "(got %r)" % setting)
+        "SEMANTIC_MEMORY_EMBED_DEVICE must be auto, cpu, cuda, ephemeral "
+        "or daemon (got %r)" % setting)
 
 
 def mode():
@@ -170,8 +187,14 @@ def provider():
 
     Never loads the model. fastembed wraps the ORT session one level deep
     (TextEmbedding.model -> OnnxModel.model); both shapes are handled so
-    the stats surface works across fastembed versions.
+    the stats surface works across fastembed versions. In daemon mode the
+    label is the daemon's own provider suffixed " (daemon)", and None
+    until this process's first hello (P17).
     """
+    if mode() == "daemon":
+        from . import embed_daemon  # lazy: embed_daemon imports this module
+        c = embed_daemon.cached_client()
+        return c.provider_label() if c is not None else None
     if _model is None:
         return None
     try:
@@ -241,14 +264,33 @@ def _depth():
 
 
 def _active():
-    """The model embed() uses now: the window's CUDA session inside an open
-    ephemeral window, otherwise the at-rest master."""
+    """The model embed() uses now: the daemon client in daemon mode (P17),
+    the window's CUDA session inside an open ephemeral window, otherwise
+    the at-rest master."""
+    if mode() == "daemon":
+        from . import embed_daemon  # lazy: embed_daemon imports this module
+        return embed_daemon.client()
     if _depth() > 0 and not _gpu_degraded and mode() == "ephemeral":
         if _gpu_model is None:
             _build_gpu_model()
         if _gpu_model is not None:
             return _gpu_model
     return model()
+
+
+def daemon_status():
+    """The shared daemon's state for stats surfaces (P17): None outside
+    daemon mode; else a best-effort string ("not running",
+    "pid 1234 · device 1 · alive", …). Never raises, never spawns; the
+    liveness probe is a 0.5 s TCP connect, so stats never disturbs the
+    daemon's lease bookkeeping."""
+    if mode() != "daemon":
+        return None
+    try:
+        from . import embed_daemon  # lazy: embed_daemon imports this module
+        return embed_daemon.status_text()
+    except Exception:
+        return "status unavailable"
 
 
 def gpu_status():
@@ -276,8 +318,16 @@ def embed(texts):
         return None
     out = []
     step = 32
-    for i in range(0, len(texts), step):
-        out.extend(m.embed(texts[i:i + step], batch_size=step))
+    try:
+        for i in range(0, len(texts), step):
+            out.extend(m.embed(texts[i:i + step], batch_size=step))
+    except Exception:
+        # P17 owner contract: an embedding failure degrades to None (FTS
+        # fallback; stats surface the daemon status), never raises through
+        # a tool call (probed 2027-01-02: "daemon connection lost" leaked
+        # to the MCP surface). The client closes dead connections itself,
+        # so the next call reconnects or respawns.
+        return None
     return [list(v) for v in out]
 
 

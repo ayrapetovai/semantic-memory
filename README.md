@@ -137,7 +137,8 @@ pip install "onnxruntime-gpu[cuda,cudnn]"   # CUDA wheels; NVIDIA driver 580+
 detection), `cpu` (force CPU), `cuda` (require the GPU — raises with the install
 command instead of degrading silently, including fastembed's internal CPU
 fallback), `ephemeral` (the model lives in RAM at rest; VRAM serves indexing
-only — see below). `stats`/`index_stats` report the provider actually in use
+only — see below), `daemon` (one shared model process for all servers — see
+below). `stats`/`index_stats` report the provider actually in use
 (`provider: CUDAExecutionProvider`) and, in ephemeral mode, the window state
 (`gpu: idle|loaded|degraded`). Vectors are device-independent up to fp
 rounding: switching devices does not reset the index and does not change the
@@ -149,6 +150,21 @@ index (the order `nvidia-smi` lists devices in) that every CUDA session uses
 Unset keeps device 0; a box whose GPU 0 belongs to something else (a game
 server, say) points this at the quiet card. `cpu`/`ephemeral` masters never
 touch CUDA, so there the index only reaches the window.
+
+`daemon` shares one model process across all servers: each MCP server is
+its own OS process and an onnxruntime session has no cross-process
+sharing, so N sessions used to mean N VRAM copies. In daemon mode every
+embed() rides a single detached daemon (spawned lazily by the first
+client, on the pinned card) over loopback TCP; client connections are
+leases, and at zero leases the daemon exits at once — the MCP-like
+lifecycle the owner chose: it dies with its last user, and the next
+embed respawns it (~3–5 s with a warm model cache). The grace knob
+`SEMANTIC_MEMORY_EMBED_DAEMON_IDLE_MINUTES` overrides: >0 delays the
+exit by that many minutes, <0 = never. Exiting returns the VRAM.
+There is no in-process fallback: a daemon
+that cannot start fails the embed (the existing text-only contract)
+instead of building a RAM copy. `stats` reports the daemon state
+(`daemon: pid N · device D · alive`).
 
 `ephemeral` leaves the VRAM to everything else: the at-rest model is a CPU
 master (~1.8 GB RAM for Qwen3-0.6B), and an indexing run copies it into VRAM

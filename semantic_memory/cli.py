@@ -125,9 +125,13 @@ def main(argv=None):
         print("languages: %s" % ", ".join("%s:%d" % kv for kv in st["languages"].items()))
         # P15: the ephemeral VRAM window state, ephemeral mode only.
         gpu = (" · gpu: %s" % st["embedGpu"]) if st.get("embedGpu") else ""
-        print("embeddings: %s · provider: %s%s · %s symbols with a vector · vector search: %s · model: %s"
+        # P17: the shared daemon's state, daemon mode only.
+        daemon = ((" · daemon: %s" % st["embedDaemon"])
+                  if st.get("embedDaemon") else "")
+        print("embeddings: %s · provider: %s%s%s · %s symbols with a vector · vector search: %s · model: %s"
               % ("on" if st["embedded"] else "off",
-                 st.get("embedProvider") or "-", gpu, st["vector_coverage"],
+                 st.get("embedProvider") or "-", gpu, daemon,
+                 st["vector_coverage"],
                  st["vectorMode"], config.MODEL_NAME))
         if st.get("indexing"):
             prog = st["indexing"]

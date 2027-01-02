@@ -126,6 +126,18 @@ EMBED_CHUNK = 128
 # break-even on RTX 5070 Ti + Qwen3-0.6B: ~30 texts (GPU 146.7 texts/s vs
 # CPU 8.4, window build ~3 s).
 VRAM_WINDOW_MIN_TEXTS = int(os.environ.get("SEMANTIC_MEMORY_VRAM_MIN_TEXTS", "32"))
+# P17: shared embedding daemon (SEMANTIC_MEMORY_EMBED_DEVICE=daemon). One
+# process owns the model and every MCP server connects instead of building
+# its own copy. EMBED_DAEMON_DIR overrides the state/log location
+# (XDG cache/semantic-memory/embed-daemon otherwise); IDLE_MINUTES is the
+# quiet period after the last client lease before the daemon exits and
+# returns the VRAM (0 = stay until stopped); SPAWN_TIMEOUT bounds how long
+# a client waits for a freshly spawned daemon (Qwen3 load is ~10-20 s).
+EMBED_DAEMON_DIR = os.environ.get("SEMANTIC_MEMORY_EMBED_DAEMON_DIR")
+EMBED_DAEMON_IDLE_MINUTES = float(
+    os.environ.get("SEMANTIC_MEMORY_EMBED_DAEMON_IDLE_MINUTES", "0"))
+EMBED_DAEMON_SPAWN_TIMEOUT = float(
+    os.environ.get("SEMANTIC_MEMORY_EMBED_DAEMON_SPAWN_TIMEOUT", "120"))
 # A symbol miss may inspect files the index has not seen (or has since changed),
 # but only up to these bounds. The scan runs only on a miss, never on normal search.
 MISS_SCAN_FILES = int(os.environ.get("SEMANTIC_MEMORY_MISS_SCAN_FILES", "2000"))

@@ -1370,14 +1370,18 @@ def _h_index_stats(con, args):
     # (idle|loaded|degraded) is what "is VRAM serving indexing right now?"
     # means; None outside ephemeral, so other modes render byte-identical.
     gpu = (" · gpu: %s" % st["embedGpu"]) if st.get("embedGpu") else ""
+    # P17: the shared daemon's state, daemon mode only (None otherwise).
+    daemon = ((" · daemon: %s" % st["embedDaemon"])
+              if st.get("embedDaemon") else "")
     text = ("semantic-memory index\n  root: %s\n  files: %d\n  symbols: %d\n"
-            "  calls: %d\n  languages: %s\n  parser: %s\n  embeddings: %s · provider: %s%s · %s symbols "
+            "  calls: %d\n  languages: %s\n  parser: %s\n  embeddings: %s · provider: %s%s%s · %s symbols "
             "with a vector · vector search: %s%s" % (
                 st["root"], st["files"], st["symbols"], st["calls"],
                 ", ".join("%s:%d" % (k, v) for k, v in st["languages"].items()),
                 parser,
                 "on" if st["embedded"] else "off",
-                st.get("embedProvider") or "-", gpu, st["vector_coverage"],
+                st.get("embedProvider") or "-", gpu, daemon,
+                st["vector_coverage"],
                 st["vectorMode"],
                 "".join("\n  " + w for w in warnings)))
     extra = []

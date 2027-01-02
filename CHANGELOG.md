@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+- **Shared embedding daemon (`SEMANTIC_MEMORY_EMBED_DEVICE=daemon`, P17)**:
+  N MCP servers used to mean N in-process model copies — each session's
+  server built its own Qwen3-0.6B session (~3.2 GiB of VRAM each on the
+  RTX 4060 Ti), because an onnxruntime session has no cross-process
+  sharing. The fifth device mode routes every embed() through
+  `embed_daemon` instead: one detached daemon process owns a single
+  resident CUDA session on the pinned card and serves all servers of all
+  sessions over a loopback NDJSON protocol (float32 vectors as base64).
+  The lifecycle is self-managed — the harness has no supervisor for this
+  and restarts its MCP servers per directory and on config reload: the
+  first client spawns the daemon (lock-serialized, single-flight;
+  detached, so the spawning server's death cannot kill it while others
+  still lease it), discovery is a state file in the XDG cache
+  (port/pid/token; it appears only once the daemon can serve), each
+  client connection is a lease, and at zero leases the daemon exits at
+  once — the MCP-like lifecycle the owner chose (it dies with the last
+  user; the next embed respawns it) — returning the VRAM.
+  `SEMANTIC_MEMORY_EMBED_DAEMON_IDLE_MINUTES` is the grace: >0 delays
+  the exit by that many minutes, <0 = never. A dead daemon is respawned
+  on the next embed; failure surfaces through the existing embed()
+  contract (None)
+  plus a new stats daemon status — there is no in-process fallback,
+  daemon mode never builds a RAM copy. Stats: the provider renders
+  "CUDAExecutionProvider (daemon)" and index_stats/cli stats append
+  "· daemon: pid N · device D · alive". Owner-directed 2027-01-02 (two
+  sessions had put two copies on the 8 GiB card). Tests:
+  `test_embed_daemon.py` (22: protocol/leases/stop, idle policy (0 =
+  immediate, <0 = never), generator-model probe, spawn single-flight
+  + kill→respawn + retry-after-daemon-death on fake vectors, embed.py
+  wiring incl. the degrade-to-None contract).
+
 - **Pinned CUDA device for embeddings (`SEMANTIC_MEMORY_EMBED_CUDA_DEVICE`)**:
   a multi-GPU box can point every CUDA embedding session at one card — the
   `cuda` master, `auto`'s detected one and the ephemeral window's — with the

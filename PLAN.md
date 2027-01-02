@@ -1194,6 +1194,171 @@ the run completed and the window returned VRAM (≈4 GiB free afterwards) —
 effectively the P15 full-window acceptance under starvation, deferred until
 now by owner decision.
 
+## P17 — Shared embedding daemon: one model process for all MCP servers (planned 2027-01-02, implemented 2027-01-02; owner-approved)
+
+### Purpose and provenance
+
+2027-01-02, the second-GPU setup live: the owner restarted indexing in a
+second session and saw the model land on the RTX 4060 Ti a second time —
+nvidia-smi showed 6399 MiB, two ~3.2 GiB copies from two MCP servers. Each
+server is its own OS process and an onnxruntime session has no
+cross-process sharing, so N active sessions mean N VRAM copies; on the
+8 GiB card a third session would not even fit (its EP fails to initialize
+and the `cuda` mode raises). The owner asked why the model is not reused
+and approved a shared embedding daemon: one process owns the model, every
+server connects.
+
+The harness cannot supervise the daemon: opencode starts local MCP servers
+once per directory, reloads and restarts them on config change, and has no
+supervisor for detached processes; `pool: true` shares only 2026-07-28
+protocol connections and shared connections have no roots — the server
+indexes the session cwd, so pooling would break per-project indexing. The
+daemon is therefore self-managed: lazy spawn by the first client, lease
+bookkeeping, idle exit. opencode's only role is the config value.
+
+### Design decisions (locked)
+
+1. **A fifth mode value, `daemon`.** `SEMANTIC_MEMORY_EMBED_DEVICE=daemon`
+   routes `embed()` through `embed_daemon.client()`; `_device_kwargs()`
+   rejects it (there is no in-process model to build). auto/cpu/cuda/
+   ephemeral keep their exact P10/P15 shapes.
+2. **Self-managed lifecycle.** The first client that needs a daemon spawns
+   it detached (the spawning server's death cannot kill it while others
+   still lease it), serialized by a lock file so concurrent first-users
+   spawn exactly one. Each client holds one persistent connection = a
+   lease; at zero leases the daemon exits at once — the MCP-like
+   lifecycle the owner chose on 2027-01-02 (dies with the last user,
+   respawns on the next embed) — and returns the VRAM.
+   `EMBED_DAEMON_IDLE_MINUTES` is the grace: >0 delays the exit by that
+   many minutes, <0 = never. A dead daemon is respawned on the next
+   embed.
+3. **NDJSON over loopback TCP; float32 vectors as base64.** One JSON
+   object per line; hello (token, takes a lease) / embed / ping (no
+   lease) / stop. The daemon serializes model calls with a lock; embed
+   errors answer `ok: false` without killing the connection.
+4. **The state file is discovery and readiness.** `<cache>/semantic-memory/
+   embed-daemon/<model|device-hash>.json` (port, pid, token, model, dim,
+   provider, device) appears only once the daemon can serve; the token
+   authenticates clients (local trust boundary). The key includes the
+   pinned device: a different `EMBED_CUDA_DEVICE` is a different daemon.
+5. **No in-process fallback.** Daemon mode never builds a RAM copy — the
+   owner's requirement. Failure surfaces through the existing embed()
+   contract (None → text-only) plus the stats daemon status; the daemon
+   itself raises the P10 install hint when the CUDA EP cannot load.
+6. **Vectors stay identical to the in-process model.** Same fastembed
+   session config and model stamp; hello reports model+dim and the client
+   refuses a mismatch (a stale state file from another model cannot leak
+   vectors into the index).
+7. **The P12 fake hook extends to the daemon.** `EMBED_FAKE=1` serves
+   fakevec vectors without importing fastembed — the spawn/respawn tests
+   run real subprocess daemons without a model or VRAM.
+
+### Non-goals (deferred)
+
+- No multi-model daemon (one model per daemon, keyed by model+device).
+- No cross-machine daemon (loopback only) and no TLS — the token covers
+  the local trust boundary.
+- No change to auto/cpu/cuda/ephemeral semantics; the plugin bridge stays
+  on `auto`.
+- The P15 follow-up "embed() does not guard m.embed" stays unapproved —
+  the daemon path keeps the same shape.
+- No GPU-sharing scheduler: basalt keeps GPU 0 for itself; the daemon
+  rides the pinned card.
+
+### Implementation order
+
+1. `config.py`: `EMBED_DAEMON_DIR`, `EMBED_DAEMON_IDLE_MINUTES`,
+   `EMBED_DAEMON_SPAWN_TIMEOUT`.
+2. `embed_daemon.py`: paths/state file, `DaemonClient` (ensure/connect/
+   spawn/embed/ping/stop/status), `DaemonServer` (accept loop, leases,
+   idle exit), `serve()`/`main()` (`--serve|--stop|--status`).
+3. `embed.py`: the daemon branch of `_active()`, `provider()` (label +
+   "(daemon)"), `daemon_status()`, the `_device_kwargs()` rejection.
+4. `search.py` stats key `embedDaemon`; `mcp_server.py` + `cli.py` render
+   "· daemon:".
+5. `tests/test_embed_daemon.py`; docs: README, this plan, CHANGELOG,
+   memory bullet.
+
+### Gates and verification
+
+- pytest: 419 passed (397 + 22 new); ruff clean.
+- Unit-pinned: hello/embed roundtrip, lease counting both directions,
+  embed-without-hello, bad token, stop op, idle exit after the last
+  lease (grace timer; 0 = immediate, <0 = never), model mismatch
+  refusal, status strings (not running/alive/
+  stale), generator-model dimension probe, daemon key by device, spawn
+  single-flight (two concurrent clients → one pid, leases 2), kill →
+  respawn + retry-after-daemon-death under an open connection, fake E2E
+  vectors, embed.py wiring (_active/provider/daemon_status/_device_kwargs,
+  embed() degrade-to-None on daemon failure).
+- Live acceptance on the owner machine (RTX 4060 Ti): done — recorded in
+  the execution notes (server-side spawn, stats surfaces, stop/respawn);
+  the lifecycle switch verified live the same day (old daemon stopped →
+  VRAM freed → respawn on the next embed logging idle 0.0; a subprocess
+  demo confirmed the immediate exit at the last lease).
+
+### Execution notes
+
+- 2027-01-02: implemented per the plan above; the daemon key, lease
+  counting and the state-file readiness contract are pinned by
+  `test_embed_daemon.py` (18 cases, real sockets, stub/fake models — no
+  test loads a model). Live acceptance recorded below once the MCP config
+  switch lands.
+- 2027-01-02, first test run caught three defects before deployment:
+  (1) the startup dimension probe subscripted fastembed's generator
+  (`probe[0]` → TypeError; the daemon died after a successful model
+  build) — fixed with `next(iter(...))` and a generator-model test;
+  (2) `daemon_dir()` read the import-time config snapshot, so a
+  runtime-set `SEMANTIC_MEMORY_EMBED_DAEMON_DIR` (tests, launchers) was
+  invisible — the live env now wins; the wiring tests grew a spawn guard
+  so a missing state file fails fast instead of spawning a real-model
+  daemon (the first run did that: two 120 s timeouts); (3) the venv
+  launcher hop does not forward CREATE_NO_WINDOW to the base interpreter
+  — a console window flashed on every daemon spawn; the respawn now
+  prefers pythonw.exe (GUI subsystem, probed console=False).
+- 2027-01-02, live acceptance (config switched to daemon, server-side
+  spawn) caught four more: (4) the stop-op handler stopped before
+  acking — stop() wakes the main thread, which races the handler for
+  the ack; under load the process exited first and the CLI reported
+  "stop failed" although the shutdown succeeded (GPU 1 freed, state
+  gone) — ack-first restored, the test polls for completion instead of
+  assuming it; (5) the spawn redirected the child's stderr into the
+  same file _log() appends to — two handles, independent positions,
+  mutual clobbering (probed: "[daemon] stopped" landed mid-line, the
+  "daemon down" line was lost to defect 4's kill) — stderr now goes to
+  <key>.stderr.log, the structured log stays <key>.log; (6) the stop
+  test's state-survived flake (2 full-suite runs, never isolated): on
+  Windows an open reader handle blocks unlink (Python opens without
+  FILE_SHARE_DELETE) and _unlink_state swallowed the one-shot
+  PermissionError — unlink/replace now retry briefly (_retry_briefly);
+  (7) embed.embed() wrapped _active() but not the embed call, so a
+  daemon failure ("connection lost" after the killed daemon) raised
+  through search to the MCP surface — the owner contract is
+  embed()→None + stats status; wrapped, pinned by a wiring test. The
+  client also retries once after a lost connection (fresh ensure →
+  reconnect/respawn within the same call), so a daemon death no longer
+  degrades any embed() at all — pinned by a spawn test.
+- 2027-01-02, owner decision: the daemon adopts the MCP-like lifecycle —
+  it exits at once when the last lease is released (config default
+  EMBED_DAEMON_IDLE_MINUTES 30 → 0; >0 = a grace in minutes, <0 =
+  never). Trade-off accepted: after a full close the first embed pays a
+  model rebuild (~3–5 s with a warm cache) and config reloads no longer
+  stay warm. Pinned by two tests; the base test server moved to
+  idle=-1 (never) so protocol tests can still poll after close.
+- 2027-01-02, the lifecycle switch's gate run flaked ~1 in 10
+  (`test_idle_exit_after_last_lease`, full suite only — green in
+  isolation; widening the poll window did not help, so the timer was
+  not the culprit). Diagnosed from the shape: the test polled the
+  state file and then asserted `_stopping`, but stop() sets that
+  event LAST — after the unlink and the log line (the
+  teardown-ordering probe) — so under suite IO load the assert could
+  land between the unlink and the set, catching the daemon
+  mid-teardown. A 12-run hunt loop never reproduced it (~1-in-10 is
+  exactly what short hunts miss). Fixed event-first in both idle
+  tests — wait on the event, then assert the state gone (the event
+  firing proves the unlink completed) — race-free whatever the
+  load. Green after: file ×3 + gate 419 + ruff.
+
 ## Deferred register (carried over)
 
 Live proposals, deferred by decision — not outstanding work:
